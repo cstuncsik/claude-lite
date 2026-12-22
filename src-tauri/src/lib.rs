@@ -12,6 +12,7 @@ use tauri::Manager;
 pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_opener::init())
+        .plugin(tauri_plugin_dialog::init())
         .setup(|app| {
             // Initialize database
             let app_handle = app.handle().clone();
@@ -32,6 +33,7 @@ pub fn run() {
                     db: pool,
                     profiles_dir: app_dir.join("profiles"),
                     active: Mutex::new(active),
+                    answers: Default::default(),
                 });
             });
 
@@ -52,6 +54,7 @@ pub fn run() {
             commands::get_project_settings,
             commands::update_project_settings,
             commands::delete_project,
+            commands::pick_project_folder,
             commands::list_chats,
             commands::create_chat,
             commands::get_chat,
@@ -59,6 +62,8 @@ pub fn run() {
             commands::delete_chat,
             commands::list_messages,
             commands::send_message,
+            commands::answer_permission,
+            commands::set_chat_permission_mode,
             commands::generate_title,
         ])
         .run(tauri::generate_context!())

@@ -12,6 +12,7 @@ interface ProjectsState {
   selectProject: (project: Project | null) => void;
   createProject: (name: string) => Promise<Project>;
   deleteProject: (projectId: string) => Promise<void>;
+  pickFolder: (projectId: string) => Promise<void>;
 }
 
 export const useProjectsStore = create<ProjectsState>((set) => ({
@@ -61,6 +62,19 @@ export const useProjectsStore = create<ProjectsState>((set) => ({
     } catch (error) {
       set({ error: String(error), isLoading: false });
       throw error;
+    }
+  },
+
+  pickFolder: async (projectId) => {
+    try {
+      const project = await api.pickProjectFolder(projectId);
+      if (!project) return; // cancelled
+      set((state) => ({
+        projects: state.projects.map((p) => (p.id === project.id ? project : p)),
+        currentProject: state.currentProject?.id === project.id ? project : state.currentProject,
+      }));
+    } catch (error) {
+      set({ error: String(error) });
     }
   },
 }));

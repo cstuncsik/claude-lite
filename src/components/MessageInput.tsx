@@ -1,12 +1,21 @@
 import { useState, useRef, useEffect } from 'react';
 import { useChatsStore } from '../store/chats';
 import { useProjectsStore } from '../store/projects';
+import type { PermissionMode } from '../lib/types';
+import { projectFolder } from '../lib/utils';
 
 const MODELS = [
   // CLI aliases: each resolves to the newest model of its family.
   { id: 'sonnet', name: 'Sonnet' },
   { id: 'opus', name: 'Opus' },
   { id: 'haiku', name: 'Haiku' },
+];
+
+// Buttons, not a <select>: three choices fit, and all of them stay visible.
+const PERMISSION_MODES: { id: PermissionMode; name: string; title: string }[] = [
+  { id: 'manual', name: 'Ask', title: 'Ask before changing files or running commands' },
+  { id: 'acceptEdits', name: 'Accept edits', title: 'Edit files in the folder without asking. Commands still ask.' },
+  { id: 'plan', name: 'Plan', title: 'Read and plan only. No changes.' },
 ];
 
 interface AttachedFile {
@@ -22,7 +31,7 @@ export default function MessageInput() {
   const [showModelSelector, setShowModelSelector] = useState(false);
   const [extendedThinking, setExtendedThinking] = useState(false);
   const [attachedFiles, setAttachedFiles] = useState<AttachedFile[]>([]);
-  const { currentChat, sendMessage, isSending } = useChatsStore();
+  const { currentChat, sendMessage, isSending, setPermissionMode } = useChatsStore();
   const { currentProject } = useProjectsStore();
   const [selectedModel, setSelectedModel] = useState(MODELS[0]);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
@@ -299,6 +308,32 @@ export default function MessageInput() {
               </button>
               {extendedThinking && (
                 <span className="text-xs text-teal-300 font-medium">Extended thinking enabled</span>
+              )}
+              {currentChat?.cwd && (
+                <div role="group" aria-label="Permission mode" className="flex items-center gap-1 ml-2" title={`Tools work in ${currentChat.cwd}`}>
+                  {PERMISSION_MODES.map((mode) => (
+                    <button
+                      key={mode.id}
+                      type="button"
+                      title={mode.title}
+                      aria-pressed={currentChat.permission_mode === mode.id}
+                      disabled={isSending}
+                      onClick={() => setPermissionMode(mode.id)}
+                      className={`px-2 py-1 text-xs font-medium rounded-lg transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed ${
+                        currentChat.permission_mode === mode.id
+                          ? 'bg-teal-500/20 text-teal-300'
+                          : 'text-teal-500 hover:text-teal-400 hover:bg-slate-800/50'
+                      }`}
+                    >
+                      {mode.name}
+                    </button>
+                  ))}
+                </div>
+              )}
+              {currentChat && !currentChat.cwd && projectFolder(currentProject) && (
+                <span className="text-xs text-orange-300 ml-2">
+                  This chat started without a folder. Start a new chat to use tools.
+                </span>
               )}
             </div>
 

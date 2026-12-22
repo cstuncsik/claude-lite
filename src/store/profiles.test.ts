@@ -52,7 +52,7 @@ describe('useProfilesStore', () => {
     useProjectsStore.setState({
       currentProject: { id: 'p', name: 'P', settings_json: '{}', created_at: '', updated_at: '' },
     });
-    useChatsStore.setState({ currentChat: { id: 'c', title: 'C', created_at: '', updated_at: '' } });
+    useChatsStore.setState({ currentChat: { id: 'c', title: 'C', permission_mode: 'manual', created_at: '', updated_at: '' } });
 
     await useProfilesStore.getState().select('work');
 

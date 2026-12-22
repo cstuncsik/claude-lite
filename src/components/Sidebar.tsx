@@ -4,6 +4,7 @@ import { useChatsStore } from '../store/chats';
 import ChatHistory from './ChatHistory';
 import ProfileSwitcher from './ProfileSwitcher';
 import type { Chat } from '../lib/types';
+import { projectFolder } from '../lib/utils';
 
 const ChatItem = memo(({ chat, isActive, onSelect, onDelete }: {
   chat: Chat;
@@ -49,7 +50,7 @@ const ChatItem = memo(({ chat, isActive, onSelect, onDelete }: {
 ChatItem.displayName = 'ChatItem';
 
 export default function Sidebar() {
-  const { projects, currentProject, loadProjects, selectProject, createProject, deleteProject } = useProjectsStore();
+  const { projects, currentProject, loadProjects, selectProject, createProject, deleteProject, pickFolder } = useProjectsStore();
   const { chats, currentChat, loadChats, selectChat, createChat, deleteChat } = useChatsStore();
   const [newProjectName, setNewProjectName] = useState('');
   const [showNewProject, setShowNewProject] = useState(false);
@@ -201,6 +202,15 @@ export default function Sidebar() {
                   <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6m1-10V4a1 1 0 00-1-1h-4a1 1 0 00-1 1v3M4 7h16" />
                 </svg>
               </button>
+              {currentProject?.id === project.id && (
+                <button
+                  onClick={() => pickFolder(project.id)}
+                  title={`${projectFolder(project) ?? 'No folder'}\nNew chats in this project work in this folder, with tools. Chats keep the folder they started in.`}
+                  className="w-full text-left px-3 pb-2 -mt-1 text-xs text-teal-400 hover:text-white truncate cursor-pointer"
+                >
+                  {projectFolder(project)?.split(/[\\/]/).filter(Boolean).pop() ?? 'Choose a folder to use tools'}
+                </button>
+              )}
             </div>
           ))}
         </div>

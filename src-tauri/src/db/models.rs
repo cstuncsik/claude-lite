@@ -31,6 +31,9 @@ pub struct ProjectSettings {
     pub max_tokens: u32,
     #[serde(default = "default_temperature")]
     pub temperature: f32,
+    /// Where the project's chats run the CLI. Chats copy it when they are created.
+    #[serde(default)]
+    pub folder: Option<String>,
 }
 
 fn default_model() -> String {
@@ -52,6 +55,7 @@ impl Default for ProjectSettings {
             system_prompt: None,
             max_tokens: default_max_tokens(),
             temperature: default_temperature(),
+            folder: None,
         }
     }
 }
@@ -61,6 +65,11 @@ pub struct Chat {
     pub id: String,
     pub project_id: Option<String>,
     pub title: String,
+    /// The CLI's working directory. None: a text-only chat, run from the profile's config dir.
+    /// Fixed for the chat's life, because the CLI stores its session per working directory.
+    pub cwd: Option<String>,
+    /// One of `engine::PERMISSION_MODES`.
+    pub permission_mode: String,
     pub created_at: String,
     pub updated_at: String,
 }
@@ -75,6 +84,8 @@ pub struct Message {
     pub documents: Option<String>,
     pub model: Option<String>,
     pub extended_thinking: Option<i32>,
+    /// JSON list of `engine::Block`, set when the turn used tools. `content` is its text alone.
+    pub blocks: Option<String>,
     pub created_at: String,
 }
 
@@ -90,6 +101,7 @@ impl Message {
             documents: None,
             model: None,
             extended_thinking: None,
+            blocks: None,
             created_at: now,
         }
     }
@@ -105,6 +117,7 @@ impl Message {
             documents: None,
             model: None,
             extended_thinking: None,
+            blocks: None,
             created_at: now,
         }
     }

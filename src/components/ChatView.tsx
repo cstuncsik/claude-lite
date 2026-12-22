@@ -1,13 +1,190 @@
 import { useEffect, useRef } from "react";
 import { useChatsStore } from "../store/chats";
-import ReactMarkdown from "react-markdown";
+import ReactMarkdown, { type Components } from "react-markdown";
 import hljs from "highlight.js";
 import MessageInput from "./MessageInput";
+import type { Block, Message, PermissionRequest } from "../lib/types";
 import "highlight.js/styles/github-dark.css";
 
+const markdownComponents: Components = {
+	code({ node, inline, className, children, ...props }: any) {
+		return inline ? (
+			<code
+				className="bg-slate-900/80 text-teal-300 px-1.5 py-0.5 rounded text-sm font-mono"
+				{...props}
+			>
+				{children}
+			</code>
+		) : (
+			<pre className="bg-slate-900/90 rounded-xl p-4 border border-slate-700/50 my-4 overflow-x-auto">
+				<code className={className} {...props}>
+					{children}
+				</code>
+			</pre>
+		);
+	},
+	p({ children }) {
+		return <p className="mb-4 last:mb-0 leading-7 text-[15px]">{children}</p>;
+	},
+	h1({ children }) {
+		return <h1 className="text-xl font-bold mb-3 mt-6">{children}</h1>;
+	},
+	h2({ children }) {
+		return <h2 className="text-lg font-bold mb-3 mt-5">{children}</h2>;
+	},
+	h3({ children }) {
+		return <h3 className="text-base font-bold mb-2 mt-4">{children}</h3>;
+	},
+	ul({ children }) {
+		return <ul className="space-y-2 my-4 ml-4">{children}</ul>;
+	},
+	ol({ children }) {
+		return <ol className="space-y-2 my-4 ml-4">{children}</ol>;
+	},
+	li({ children }) {
+		return <li className="leading-7">{children}</li>;
+	},
+	strong({ children }) {
+		return <strong className="font-semibold text-white">{children}</strong>;
+	},
+	blockquote({ children }) {
+		return (
+			<blockquote className="border-l-4 border-orange-400 pl-4 italic my-4 text-teal-300">
+				{children}
+			</blockquote>
+		);
+	},
+};
+
+function Markdown({ className = "", children }: { className?: string; children: string }) {
+	return (
+		<div className={`prose prose-invert max-w-none min-w-0 ${className}`}>
+			<ReactMarkdown components={markdownComponents}>{children}</ReactMarkdown>
+		</div>
+	);
+}
+
+/** The one input field that says what a tool call is about, for its collapsed line. */
+function toolSummary(input: unknown): string {
+	const fields = (input ?? {}) as Record<string, unknown>;
+	const main =
+		fields.file_path ?? fields.command ?? fields.pattern ?? fields.url ?? fields.query ?? fields.description;
+	return typeof main === "string" ? main : "";
+}
+
+const toolBody = "px-3 py-2 border-t border-slate-700/60 text-xs font-mono whitespace-pre-wrap break-words max-h-64 overflow-y-auto";
+
+function ToolCall({ block }: { block: Extract<Block, { type: "tool" }> }) {
+	const status = block.result === null ? "…" : block.is_error ? "failed" : "done";
+	return (
+		<details className="my-2 rounded-lg border border-slate-700/60 bg-slate-900/60 text-sm">
+			<summary className="px-3 py-2 cursor-pointer truncate text-slate-400">
+				<span className="font-mono font-semibold text-orange-300">{block.name}</span>{" "}
+				<span className={block.is_error ? "text-red-300" : "text-teal-500"}>{status}</span>{" "}
+				<span className="font-mono">{toolSummary(block.input)}</span>
+			</summary>
+			<pre className={`${toolBody} text-slate-300`}>{JSON.stringify(block.input, null, 2)}</pre>
+			{block.result !== null && (
+				<pre className={`${toolBody} ${block.is_error ? "text-red-200" : "text-slate-400"}`}>
+					{block.result}
+				</pre>
+			)}
+		</details>
+	);
+}
+
+function Blocks({ blocks }: { blocks: Block[] }) {
+	return (
+		<>
+			{blocks.map((block, index) =>
+				block.type === "text" ? (
+					<Markdown key={index}>{block.text}</Markdown>
+				) : (
+					<ToolCall key={block.id} block={block} />
+				),
+			)}
+		</>
+	);
+}
+
+/** Shows the whole input: the user has to see what they allow. */
+function PermissionPrompt({
+	request,
+	onAnswer,
+}: {
+	request: PermissionRequest;
+	onAnswer: (requestId: string, allow: boolean) => void;
+}) {
+	return (
+		<div
+			role="group"
+			aria-label={`Permission for ${request.tool_name}`}
+			className="my-2 rounded-lg border border-orange-400/60 bg-orange-500/10 text-sm"
+		>
+			<p className="px-3 py-2 text-orange-200">
+				Claude wants to use{" "}
+				<span className="font-mono font-semibold">{request.tool_name}</span>
+			</p>
+			<pre className={`${toolBody} border-orange-400/30 text-slate-200`}>
+				{JSON.stringify(request.input, null, 2)}
+			</pre>
+			<div className="flex gap-2 px-3 py-2 border-t border-orange-400/30">
+				<button
+					type="button"
+					onClick={() => onAnswer(request.request_id, true)}
+					className="px-3 py-1 rounded-lg bg-teal-500 hover:bg-teal-400 text-white font-medium cursor-pointer"
+				>
+					Allow
+				</button>
+				<button
+					type="button"
+					onClick={() => onAnswer(request.request_id, false)}
+					className="px-3 py-1 rounded-lg bg-slate-700 hover:bg-slate-600 text-white font-medium cursor-pointer"
+				>
+					Deny
+				</button>
+			</div>
+		</div>
+	);
+}
+
+function storedBlocks(json?: string | null): Block[] | null {
+	try {
+		return json ? JSON.parse(json) : null;
+	} catch {
+		return null;
+	}
+}
+
+/** A turn that used tools is stored as blocks. Every other message is its text. */
+function MessageBody({ message }: { message: Message }) {
+	const blocks = storedBlocks(message.blocks);
+	if (blocks) return <Blocks blocks={blocks} />;
+	return (
+		<Markdown
+			className={
+				message.role === "user"
+					? "prose-p:text-white prose-headings:text-white prose-strong:text-white"
+					: ""
+			}
+		>
+			{message.content}
+		</Markdown>
+	);
+}
+
 export default function ChatView() {
-	const { currentChat, messages, streamingContent, isThinking, isSending, error } =
-		useChatsStore();
+	const {
+		currentChat,
+		messages,
+		streamingBlocks,
+		streamingChatId,
+		permissions,
+		answerPermission,
+		isThinking,
+		isSending,
+		error,
+	} = useChatsStore();
 	const messagesEndRef = useRef<HTMLDivElement>(null);
 
 	const scrollToBottom = () => {
@@ -16,14 +193,14 @@ export default function ChatView() {
 
 	useEffect(() => {
 		scrollToBottom();
-	}, [messages, streamingContent]);
+	}, [messages, streamingBlocks, permissions]);
 
 	useEffect(() => {
 		// Highlight code blocks
 		document.querySelectorAll("pre code").forEach((block) => {
 			hljs.highlightElement(block as HTMLElement);
 		});
-	}, [messages, streamingContent]);
+	}, [messages, streamingBlocks]);
 
 	if (!currentChat) {
 		return (
@@ -56,10 +233,14 @@ export default function ChatView() {
 		);
 	}
 
+	// The running turn shows only in its own chat. After a failure, what streamed stays up.
+	const streaming =
+		streamingChatId === currentChat.id && (isSending || streamingBlocks.length > 0);
+
 	return (
 		<div className="relative grid grid-rows-[1fr_auto] min-h-full overflow-y-auto">
 			{/* Messages Container */}
-			<div className="px-6 pt-6 pb-4">
+			<div className="px-6 pt-6 pb-4 min-w-0">
 				<div className="max-w-5xl w-full mx-auto space-y-4">
 					{messages.map((message) => (
 						<div
@@ -67,7 +248,7 @@ export default function ChatView() {
 							className={`flex ${message.role === "user" ? "justify-end" : "justify-start"} animate-in fade-in slide-in-from-bottom-2 duration-300`}
 						>
 							<div
-								className={`rounded-2xl px-5 py-3 w-full ${
+								className={`rounded-2xl px-5 py-3 w-full min-w-0 ${
 									message.role === "user"
 										? "bg-teal-500/35 text-white border border-teal-300/80"
 										: "bg-slate-800/80 backdrop-blur text-slate-100 border border-slate-700/50 shadow-lg"
@@ -199,101 +380,15 @@ export default function ChatView() {
 										}
 										return null;
 									})()}
-								<div
-									className={`prose prose-invert max-w-none ${message.role === "user" ? "prose-p:text-white prose-headings:text-white prose-strong:text-white" : ""}`}
-								>
-									<ReactMarkdown
-										components={{
-											code({
-												node,
-												inline,
-												className,
-												children,
-												...props
-											}: any) {
-												return inline ? (
-													<code
-														className="bg-slate-900/80 text-teal-300 px-1.5 py-0.5 rounded text-sm font-mono"
-														{...props}
-													>
-														{children}
-													</code>
-												) : (
-													<pre className="bg-slate-900/90 rounded-xl p-4 border border-slate-700/50 my-4 overflow-x-auto">
-														<code className={className} {...props}>
-															{children}
-														</code>
-													</pre>
-												);
-											},
-											p({ children }) {
-												return (
-													<p className="mb-4 last:mb-0 leading-7 text-[15px]">
-														{children}
-													</p>
-												);
-											},
-											h1({ children }) {
-												return (
-													<h1 className="text-xl font-bold mb-3 mt-6">
-														{children}
-													</h1>
-												);
-											},
-											h2({ children }) {
-												return (
-													<h2 className="text-lg font-bold mb-3 mt-5">
-														{children}
-													</h2>
-												);
-											},
-											h3({ children }) {
-												return (
-													<h3 className="text-base font-bold mb-2 mt-4">
-														{children}
-													</h3>
-												);
-											},
-											ul({ children }) {
-												return (
-													<ul className="space-y-2 my-4 ml-4">{children}</ul>
-												);
-											},
-											ol({ children }) {
-												return (
-													<ol className="space-y-2 my-4 ml-4">{children}</ol>
-												);
-											},
-											li({ children }) {
-												return <li className="leading-7">{children}</li>;
-											},
-											strong({ children }) {
-												return (
-													<strong className="font-semibold text-white">
-														{children}
-													</strong>
-												);
-											},
-											blockquote({ children }) {
-												return (
-													<blockquote className="border-l-4 border-orange-400 pl-4 italic my-4 text-teal-300">
-														{children}
-													</blockquote>
-												);
-											},
-										}}
-									>
-										{message.content}
-									</ReactMarkdown>
-								</div>
+								<MessageBody message={message} />
 							</div>
 						</div>
 					))}
 
 					{/* Streaming message or waiting for response */}
-					{(isSending || streamingContent) && (
+					{streaming && (
 						<div className="flex justify-start animate-in fade-in slide-in-from-bottom-2 duration-300">
-							<div className="w-full rounded-2xl px-5 py-3 bg-slate-800/80 backdrop-blur text-slate-100 border border-slate-700/50 shadow-lg">
+							<div className="w-full min-w-0 rounded-2xl px-5 py-3 bg-slate-800/80 backdrop-blur text-slate-100 border border-slate-700/50 shadow-lg">
 								<div className="flex items-center gap-2 mb-2 pb-2 border-b border-slate-700/50">
 									<svg
 										className="w-5 h-5 text-orange-300 animate-pulse"
@@ -315,93 +410,19 @@ export default function ChatView() {
 										{isThinking ? "thinking..." : "typing..."}
 									</span>
 								</div>
-								{streamingContent ? (
-									<>
-										<div className="prose prose-invert min-w-0">
-											<ReactMarkdown
-												components={{
-													code({
-														node,
-														inline,
-														className,
-														children,
-														...props
-													}: any) {
-														return inline ? (
-															<code
-																className="bg-slate-900/80 text-teal-300 px-1.5 py-0.5 rounded text-sm font-mono"
-																{...props}
-															>
-																{children}
-															</code>
-														) : (
-															<pre className="bg-slate-900/90 rounded-xl p-4 border border-slate-700/50 my-4 overflow-x-auto">
-																<code className={className} {...props}>
-																	{children}
-																</code>
-															</pre>
-														);
-													},
-													p({ children }) {
-														return (
-															<p className="mb-4 last:mb-0 leading-7 text-[15px]">
-																{children}
-															</p>
-														);
-													},
-													h1({ children }) {
-														return (
-															<h1 className="text-xl font-bold mb-3 mt-6">
-																{children}
-															</h1>
-														);
-													},
-													h2({ children }) {
-														return (
-															<h2 className="text-lg font-bold mb-3 mt-5">
-																{children}
-															</h2>
-														);
-													},
-													h3({ children }) {
-														return (
-															<h3 className="text-base font-bold mb-2 mt-4">
-																{children}
-															</h3>
-														);
-													},
-													ul({ children }) {
-														return (
-															<ul className="space-y-2 my-4 ml-4">
-																{children}
-															</ul>
-														);
-													},
-													ol({ children }) {
-														return (
-															<ol className="space-y-2 my-4 ml-4">
-																{children}
-															</ol>
-														);
-													},
-													li({ children }) {
-														return <li className="leading-7">{children}</li>;
-													},
-													strong({ children }) {
-														return (
-															<strong className="font-semibold text-white">
-																{children}
-															</strong>
-														);
-													},
-												}}
-											>
-												{streamingContent}
-											</ReactMarkdown>
-										</div>
+								<Blocks blocks={streamingBlocks} />
+								{permissions.map((request) => (
+									<PermissionPrompt
+										key={request.request_id}
+										request={request}
+										onAnswer={answerPermission}
+									/>
+								))}
+								{isSending &&
+									permissions.length === 0 &&
+									(streamingBlocks[streamingBlocks.length - 1]?.type === "text" ? (
 										<span className="inline-block w-2 h-4 bg-orange-400 animate-pulse ml-1 rounded-sm" />
-									</>
-								) : (
+									) : (
 									<div className="flex items-center gap-2 text-teal-400">
 										<div className="flex gap-1">
 											<span
@@ -418,7 +439,7 @@ export default function ChatView() {
 											></span>
 										</div>
 									</div>
-								)}
+									))}
 							</div>
 						</div>
 					)}
@@ -437,7 +458,7 @@ export default function ChatView() {
 			</div>
 
 			{/* Message Input - Fixed at bottom */}
-			<div className="bg-linear-to-b from-teal-950 to-slate-900 px-6 py-4 sticky bottom-0">
+			<div className="bg-linear-to-b from-teal-950 to-slate-900 px-6 py-4 sticky bottom-0 min-w-0">
 				<MessageInput />
 			</div>
 		</div>

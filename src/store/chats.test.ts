@@ -7,6 +7,8 @@ vi.mock('../lib/tauri', () => ({
   createChat: vi.fn(),
   deleteChat: vi.fn(),
   sendMessage: vi.fn(),
+  answerPermission: vi.fn(),
+  setChatPermissionMode: vi.fn(),
   generateTitle: vi.fn(),
   updateChatTitle: vi.fn(),
 }));
@@ -19,6 +21,7 @@ const initialState = useChatsStore.getState();
 const makeChat = (over: Partial<Chat> = {}): Chat => ({
   id: 'chat-1',
   title: 'New Chat',
+  permission_mode: 'manual',
   created_at: '',
   updated_at: '',
   ...over,
@@ -82,14 +85,62 @@ describe('useChatsStore', () => {
     expect(s.messages).toEqual([]);
   });
 
-  it('appendStreamDelta accumulates content and ends the thinking state', () => {
-    useChatsStore.setState({ streamingContent: 'Hel', isThinking: true });
+  it('handleStreamChunk builds the running turn in order and ends the thinking state', () => {
+    useChatsStore.setState({ streamingChatId: 'c1', isThinking: true });
+    const { handleStreamChunk } = useChatsStore.getState();
 
-    useChatsStore.getState().appendStreamDelta('lo');
+    handleStreamChunk({ chat_id: 'c1', kind: 'text', delta: 'Hel' });
+    handleStreamChunk({ chat_id: 'c1', kind: 'text', delta: 'lo' });
+    handleStreamChunk({ chat_id: 'c1', kind: 'tool_use', id: 't1', name: 'Read', input: { file_path: 'a' } });
+    handleStreamChunk({ chat_id: 'other', kind: 'text', delta: 'not for this turn' });
+    handleStreamChunk({ chat_id: 'c1', kind: 'tool_result', id: 't1', content: 'kumquat', is_error: false });
+    handleStreamChunk({ chat_id: 'c1', kind: 'text', delta: 'Done' });
 
     const s = useChatsStore.getState();
-    expect(s.streamingContent).toBe('Hello');
+    expect(s.streamingBlocks).toEqual([
+      { type: 'text', text: 'Hello' },
+      { type: 'tool', id: 't1', name: 'Read', input: { file_path: 'a' }, result: 'kumquat', is_error: false },
+      { type: 'text', text: 'Done' },
+    ]);
     expect(s.isThinking).toBe(false);
+  });
+
+  it('a permission request waits until it is answered, and the answer goes to the running chat', async () => {
+    useChatsStore.setState({ streamingChatId: 'c1' });
+    const request = { request_id: 'r1', tool_use_id: 't1', tool_name: 'Write', input: {} };
+    vi.mocked(api.answerPermission).mockResolvedValue(undefined);
+
+    useChatsStore.getState().handleStreamChunk({ chat_id: 'c1', kind: 'permission', ...request });
+    expect(useChatsStore.getState().permissions).toHaveLength(1);
+
+    await useChatsStore.getState().answerPermission('r1', false);
+
+    expect(api.answerPermission).toHaveBeenCalledWith('c1', 'r1', false);
+    expect(useChatsStore.getState().permissions).toEqual([]);
+  });
+
+  it('a tool result clears the permission request for that call', () => {
+    useChatsStore.setState({
+      streamingChatId: 'c1',
+      permissions: [{ request_id: 'r1', tool_use_id: 't1', tool_name: 'Write', input: {} }],
+    });
+
+    useChatsStore.getState().handleStreamChunk({ chat_id: 'c1', kind: 'tool_result', id: 't1', content: 'x', is_error: true });
+
+    expect(useChatsStore.getState().permissions).toEqual([]);
+  });
+
+  it('setPermissionMode saves the mode and updates the chat', async () => {
+    const chat = makeChat({ id: 'c1' });
+    useChatsStore.setState({ currentChat: chat, chats: [chat] });
+    vi.mocked(api.setChatPermissionMode).mockResolvedValue(undefined);
+
+    await useChatsStore.getState().setPermissionMode('plan');
+
+    expect(api.setChatPermissionMode).toHaveBeenCalledWith('c1', 'plan');
+    const s = useChatsStore.getState();
+    expect(s.currentChat?.permission_mode).toBe('plan');
+    expect(s.chats[0].permission_mode).toBe('plan');
   });
 
   it('sendMessage is a no-op without a current chat', async () => {
@@ -99,16 +150,26 @@ describe('useChatsStore', () => {
     expect(useChatsStore.getState().messages).toEqual([]);
   });
 
-  it('sendMessage optimistically adds the user message and calls the API', async () => {
-    useChatsStore.setState({ currentChat: makeChat({ id: 'c1' }) });
-    vi.mocked(api.sendMessage).mockResolvedValue({} as Message);
+  it('sendMessage adds the user message, then the saved reply, and ends the turn', async () => {
+    useChatsStore.setState({ currentChat: makeChat({ id: 'c1', title: 'Named' }) });
+    const reply: Message = { id: 'm2', chat_id: 'c1', role: 'assistant', content: 'hey', created_at: '' };
+    let whileRunning = useChatsStore.getState();
+    vi.mocked(api.sendMessage).mockImplementation(async () => {
+      whileRunning = useChatsStore.getState();
+      return reply;
+    });
 
     await useChatsStore.getState().sendMessage('hello', undefined, 'model-x');
 
+    expect(whileRunning.isSending).toBe(true);
+    expect(whileRunning.streamingChatId).toBe('c1');
+    expect(whileRunning.messages).toHaveLength(1);
+    expect(whileRunning.messages[0]).toMatchObject({ role: 'user', content: 'hello', chat_id: 'c1' });
     const s = useChatsStore.getState();
-    expect(s.messages).toHaveLength(1);
-    expect(s.messages[0]).toMatchObject({ role: 'user', content: 'hello', chat_id: 'c1' });
-    expect(s.isSending).toBe(true);
+    expect(s.messages[1]).toEqual(reply);
+    expect(s.isSending).toBe(false);
+    expect(s.streamingChatId).toBeNull();
+    expect(api.generateTitle).not.toHaveBeenCalled();
     expect(api.sendMessage).toHaveBeenCalledWith(
       'c1',
       'hello',
@@ -118,5 +179,48 @@ describe('useChatsStore', () => {
       undefined,
       undefined,
     );
+  });
+
+  it('sendMessage titles a new chat after its first exchange', async () => {
+    const chat = makeChat({ id: 'c1' });
+    useChatsStore.setState({ currentChat: chat, chats: [chat] });
+    vi.mocked(api.sendMessage).mockResolvedValue({ id: 'm2', chat_id: 'c1', role: 'assistant', content: 'hey', created_at: '' });
+    vi.mocked(api.generateTitle).mockResolvedValue('Greeting');
+    vi.mocked(api.updateChatTitle).mockResolvedValue(undefined);
+
+    await useChatsStore.getState().sendMessage('hello');
+
+    expect(api.generateTitle).toHaveBeenCalledWith('hello', 'hey');
+    expect(api.updateChatTitle).toHaveBeenCalledWith('c1', 'Greeting');
+    expect(useChatsStore.getState().chats[0].title).toBe('Greeting');
+  });
+
+  it('sendMessage keeps the reply out of another chat the user opened meanwhile', async () => {
+    useChatsStore.setState({ currentChat: makeChat({ id: 'c1' }) });
+    vi.mocked(api.sendMessage).mockImplementation(async () => {
+      useChatsStore.setState({ currentChat: makeChat({ id: 'c2' }), messages: [] });
+      return { id: 'm2', chat_id: 'c1', role: 'assistant', content: 'hey', created_at: '' };
+    });
+
+    await useChatsStore.getState().sendMessage('hello');
+
+    const s = useChatsStore.getState();
+    expect(s.messages).toEqual([]);
+    expect(s.isSending).toBe(false);
+  });
+
+  it('sendMessage shows the error and drops pending permission requests when the turn fails', async () => {
+    useChatsStore.setState({ currentChat: makeChat({ id: 'c1' }) });
+    vi.mocked(api.sendMessage).mockImplementation(async () => {
+      useChatsStore.getState().handleStreamChunk({ chat_id: 'c1', kind: 'permission', request_id: 'r', tool_use_id: 't', tool_name: 'Bash', input: {} });
+      throw new Error('boom');
+    });
+
+    await useChatsStore.getState().sendMessage('hello');
+
+    const s = useChatsStore.getState();
+    expect(s.error).toContain('boom');
+    expect(s.isSending).toBe(false);
+    expect(s.permissions).toEqual([]);
   });
 });

@@ -65,8 +65,9 @@ describe('tauri IPC wrappers', () => {
 
     expect(listenMock).toHaveBeenCalledWith('stream_chunk', expect.any(Function));
     const handler = listenMock.mock.calls[0][1] as (e: { payload: StreamChunk }) => void;
-    handler({ payload: { delta: 'hello', done: false } });
+    const chunk: StreamChunk = { chat_id: 'chat-1', kind: 'text', delta: 'hello' };
+    handler({ payload: chunk });
 
-    expect(cb).toHaveBeenCalledWith({ delta: 'hello', done: false });
+    expect(cb).toHaveBeenCalledWith(chunk);
   });
 });

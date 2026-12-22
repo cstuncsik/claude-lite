@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { generateChatTitle } from './utils';
+import { generateChatTitle, projectFolder } from './utils';
 
 describe('generateChatTitle', () => {
   it('returns a short message unchanged, trimmed', () => {
@@ -20,5 +20,19 @@ describe('generateChatTitle', () => {
     const title = generateChatTitle('a'.repeat(60));
     expect(title).toBe('a'.repeat(47) + '...');
     expect(title).toHaveLength(50);
+  });
+});
+
+describe('projectFolder', () => {
+  const project = (settings_json: string) => ({ id: 'p', name: 'P', settings_json, created_at: '', updated_at: '' });
+
+  it('reads the folder from the project settings', () => {
+    expect(projectFolder(project('{"folder":"/work/app"}'))).toBe('/work/app');
+  });
+
+  it('is null without a project, without a folder, and for broken settings', () => {
+    expect(projectFolder(null)).toBeNull();
+    expect(projectFolder(project('{}'))).toBeNull();
+    expect(projectFolder(project('not json'))).toBeNull();
   });
 });

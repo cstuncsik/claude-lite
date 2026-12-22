@@ -3,11 +3,14 @@
 
 use crate::error::{AppError, Result};
 use serde::{Deserialize, Serialize};
-use std::path::PathBuf;
+use serde_json::{json, Value};
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::time::Duration;
-use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
-use tokio::process::Command;
+use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
+use tokio::process::{ChildStdin, Command};
+use tokio::sync::mpsc;
 
 /// One persona: its own CLI config dir (login, sessions, settings) and how it pays.
 #[derive(Clone)]
@@ -22,6 +25,19 @@ pub enum Session {
     Resume(String),
     /// One-shot call that leaves no session behind (title generation).
     Ephemeral,
+}
+
+/// The CLI's `--permission-mode` values a chat may use. "manual" asks before anything risky.
+/// The bypass modes are left out on purpose: tools act on the user's machine.
+pub const PERMISSION_MODES: [&str; 3] = ["manual", "acceptEdits", "plan"];
+
+/// Turns tools on for a turn. Without it the turn is text only.
+pub struct Tools {
+    /// The project folder: the CLI's working directory, where its tools act.
+    pub cwd: PathBuf,
+    pub permission_mode: String,
+    /// The user's answers to `Event::Permission`, as (request id, allow).
+    pub answers: mpsc::UnboundedReceiver<(String, bool)>,
 }
 
 /// Inherited from the launching shell, any of these would outrank the profile's own login.
@@ -46,7 +62,7 @@ fn claude_bin() -> PathBuf {
         .unwrap_or_else(|| "claude".into())
 }
 
-fn command(profile: &Profile) -> Result<Command> {
+fn command(profile: &Profile, cwd: Option<&Path>) -> Result<Command> {
     std::fs::create_dir_all(&profile.config_dir)?;
     let mut cmd = Command::new(claude_bin());
     for var in AUTH_ENV {
@@ -54,7 +70,7 @@ fn command(profile: &Profile) -> Result<Command> {
     }
     cmd.env("CLAUDE_CONFIG_DIR", &profile.config_dir)
         // Sessions are stored per working directory, so it has to stay the same across turns.
-        .current_dir(&profile.config_dir);
+        .current_dir(cwd.unwrap_or(&profile.config_dir));
     if let Some(key) = &profile.api_key {
         cmd.env("ANTHROPIC_API_KEY", key);
     }
@@ -69,7 +85,7 @@ fn start_error(e: std::io::Error) -> AppError {
 
 /// The CLI's `auth status --json` for the profile. It exits 1 when logged out, with the JSON.
 pub async fn auth_status(profile: &Profile) -> Result<serde_json::Value> {
-    let output = command(profile)?
+    let output = command(profile, None)?
         .args(["auth", "status", "--json"])
         .stdin(Stdio::null())
         .output()
@@ -82,7 +98,7 @@ pub async fn auth_status(profile: &Profile) -> Result<serde_json::Value> {
 // ponytail: no terminal, so if the browser cannot reach the CLI's local callback and the CLI
 // asks for a pasted code, this waits out the timeout. Add a pty if that ever happens.
 pub async fn login(profile: &Profile) -> Result<()> {
-    let child = command(profile)?
+    let child = command(profile, None)?
         .args(["auth", "login", "--claudeai"])
         .stdin(Stdio::null())
         .stdout(Stdio::null())
@@ -105,7 +121,7 @@ pub async fn login(profile: &Profile) -> Result<()> {
 }
 
 pub async fn logout(profile: &Profile) -> Result<()> {
-    command(profile)?
+    command(profile, None)?
         .args(["auth", "logout"])
         .stdin(Stdio::null())
         .output()
@@ -114,47 +130,190 @@ pub async fn logout(profile: &Profile) -> Result<()> {
     Ok(())
 }
 
+/// What a turn streams to the UI.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum Event {
+    Text { delta: String },
+    ToolUse { id: String, name: String, input: Value },
+    ToolResult { id: String, content: String, is_error: bool },
+    /// The CLI will not run this tool call until it gets an answer.
+    Permission { request_id: String, tool_use_id: String, tool_name: String, input: Value },
+}
+
+/// One piece of an assistant turn, in the order it happened. Stored as JSON in `messages.blocks`.
+#[derive(Debug, PartialEq, Serialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum Block {
+    Text { text: String },
+    Tool { id: String, name: String, input: Value, result: Option<String>, is_error: bool },
+}
+
+/// The turn's text without its tool calls.
+pub fn text_of(blocks: &[Block]) -> String {
+    let texts: Vec<&str> = blocks
+        .iter()
+        .filter_map(|block| match block {
+            Block::Text { text } => Some(text.as_str()),
+            Block::Tool { .. } => None,
+        })
+        .collect();
+    texts.join("\n\n")
+}
+
+/// Fold a streamed event into the turn. The UI does the same in `applyChunk` (src/store/chats.ts).
+fn apply(blocks: &mut Vec<Block>, event: &Event) {
+    match event {
+        Event::Text { delta } => match blocks.last_mut() {
+            Some(Block::Text { text }) => text.push_str(delta),
+            _ => blocks.push(Block::Text { text: delta.clone() }),
+        },
+        Event::ToolUse { id, name, input } => blocks.push(Block::Tool {
+            id: id.clone(),
+            name: name.clone(),
+            input: input.clone(),
+            result: None,
+            is_error: false,
+        }),
+        Event::ToolResult { id: result_id, content, is_error: failed } => {
+            for block in blocks.iter_mut() {
+                if let Block::Tool { id, result, is_error, .. } = block {
+                    if id == result_id {
+                        *result = Some(content.clone());
+                        *is_error = *failed;
+                    }
+                }
+            }
+        }
+        Event::Permission { .. } => {}
+    }
+}
+
+// ponytail: a tool result is kept as text, cut at this length. Images in results are dropped.
+const MAX_RESULT_CHARS: usize = 20_000;
+
+/// A `tool_result` block's content: a string, or a list of blocks of which the text ones count.
+fn result_text(content: &Value) -> String {
+    let text = match content {
+        Value::String(text) => text.clone(),
+        Value::Array(items) => {
+            let texts: Vec<&str> = items.iter().filter_map(|item| item["text"].as_str()).collect();
+            texts.join("\n")
+        }
+        _ => String::new(),
+    };
+    match text.char_indices().nth(MAX_RESULT_CHARS) {
+        Some((cut, _)) => format!("{}\n… (truncated)", &text[..cut]),
+        None => text,
+    }
+}
+
 #[derive(Debug, PartialEq)]
-enum Event {
-    Delta(String),
+enum Line {
+    Events(Vec<Event>),
     Done,
     Failed(String),
 }
 
-/// One line of the CLI's `--output-format stream-json` output.
-fn parse_line(line: &str) -> Option<Event> {
-    let v: serde_json::Value = serde_json::from_str(line).ok()?;
+/// One line of the CLI's `--output-format stream-json` output. The format has no spec of its
+/// own: these shapes were captured from the real CLI (2.1.334) and match the Agent SDK's types.
+fn parse_line(line: &str) -> Option<Line> {
+    let v: Value = serde_json::from_str(line).ok()?;
+    // Set on everything a subagent does. Only the subagent's own tool call and result are shown.
+    if !v["parent_tool_use_id"].is_null() {
+        return None;
+    }
+    let content = || v["message"]["content"].as_array().into_iter().flatten();
+    let text = |value: &Value| value.as_str().map(str::to_string);
     match v["type"].as_str()? {
-        "stream_event" if v["event"]["type"] == "content_block_delta" => v["event"]["delta"]
-            ["text"]
-            .as_str()
-            .map(|text| Event::Delta(text.to_string())),
-        "result" if v["is_error"] == true => Some(Event::Failed(
+        "stream_event" if v["event"]["type"] == "content_block_delta" => {
+            let delta = text(&v["event"]["delta"]["text"])?;
+            Some(Line::Events(vec![Event::Text { delta }]))
+        }
+        // Text already came as deltas. A tool call is taken whole, once its input is complete.
+        "assistant" => Some(Line::Events(
+            content()
+                .filter(|block| block["type"] == "tool_use")
+                .filter_map(|block| {
+                    Some(Event::ToolUse {
+                        id: text(&block["id"])?,
+                        name: text(&block["name"])?,
+                        input: block["input"].clone(),
+                    })
+                })
+                .collect(),
+        )),
+        "user" => Some(Line::Events(
+            content()
+                .filter(|block| block["type"] == "tool_result")
+                .filter_map(|block| {
+                    Some(Event::ToolResult {
+                        id: text(&block["tool_use_id"])?,
+                        content: result_text(&block["content"]),
+                        is_error: block["is_error"] == true,
+                    })
+                })
+                .collect(),
+        )),
+        "control_request" if v["request"]["subtype"] == "can_use_tool" => {
+            let request = &v["request"];
+            Some(Line::Events(vec![Event::Permission {
+                request_id: text(&v["request_id"])?,
+                tool_use_id: text(&request["tool_use_id"]).unwrap_or_default(),
+                tool_name: text(&request["tool_name"])?,
+                input: request["input"].clone(),
+            }]))
+        }
+        "result" if v["is_error"] == true => Some(Line::Failed(
             v["result"]
                 .as_str()
                 .or_else(|| v["errors"][0].as_str())
                 .unwrap_or("unknown error")
                 .to_string(),
         )),
-        "result" => Some(Event::Done),
+        "result" => Some(Line::Done),
         _ => None,
     }
 }
 
-/// Run one turn and return the assistant's text. `on_delta` gets each text chunk as it streams.
-// ponytail: text only. Tool use, thinking and permission prompts are Phase 3, hence `--tools ""`.
+async fn send(stdin: &mut ChildStdin, message: Value) -> Result<()> {
+    stdin.write_all(format!("{message}\n").as_bytes()).await?;
+    Ok(())
+}
+
+async fn next_answer(tools: &mut Option<&mut Tools>) -> Option<(String, bool)> {
+    match tools {
+        Some(tools) => tools.answers.recv().await,
+        None => std::future::pending().await,
+    }
+}
+
+/// Run one turn and return what the assistant said and did. `on_event` gets each piece as it
+/// streams. With `tools` the CLI works in the project folder and asks before risky tool calls;
+/// without, it can only talk.
 pub async fn run(
     profile: &Profile,
     session: &Session,
     model: &str,
     system_prompt: Option<&str>,
     content: &MessageContent,
-    mut on_delta: impl FnMut(&str),
-) -> Result<String> {
-    let mut cmd = command(profile)?;
+    mut tools: Option<&mut Tools>,
+    mut on_event: impl FnMut(&Event),
+) -> Result<Vec<Block>> {
+    let mut cmd = command(profile, tools.as_deref().map(|tools| tools.cwd.as_path()))?;
     cmd.args(["-p", "--input-format", "stream-json", "--output-format", "stream-json"])
-        .args(["--verbose", "--include-partial-messages", "--tools", ""])
+        .args(["--verbose", "--include-partial-messages"])
         .args(["--model", model]);
+    match tools.as_deref() {
+        // "stdio" is how the Agent SDK gets prompts: a `control_request` line on stdout, answered
+        // with a `control_response` line on stdin. Without it, `-p` denies whatever would prompt.
+        // ponytail: AskUserQuestion needs a form, not Allow / Deny, so it is off.
+        Some(tools) => cmd
+            .args(["--permission-mode", &tools.permission_mode])
+            .args(["--permission-prompt-tool", "stdio"])
+            .args(["--disallowedTools", "AskUserQuestion"]),
+        None => cmd.args(["--tools", ""]),
+    };
     match session {
         Session::New(id) => cmd.args(["--session-id", id]),
         Session::Resume(id) => cmd.args(["--resume", id]),
@@ -172,38 +331,71 @@ pub async fn run(
         .spawn()
         .map_err(start_error)?;
 
-    let input = serde_json::json!({
+    // Stdin stays open for permission answers. Closing it after the result lets the CLI exit.
+    let mut stdin = child.stdin.take();
+    let input = json!({
         "type": "user",
         "message": { "role": "user", "content": content },
     });
-    let mut stdin = child.stdin.take().expect("stdin is piped");
-    stdin.write_all(format!("{input}\n").as_bytes()).await?;
-    drop(stdin); // EOF ends the turn
+    send(stdin.as_mut().expect("stdin is piped"), input).await?;
+
+    // Drained while the turn runs: a long turn could fill the pipe and block the CLI.
+    let mut stderr = child.stderr.take().expect("stderr is piped");
+    let stderr = tokio::spawn(async move {
+        let mut text = String::new();
+        let _ = stderr.read_to_string(&mut text).await;
+        text
+    });
 
     let mut lines = BufReader::new(child.stdout.take().expect("stdout is piped")).lines();
-    let mut text = String::new();
+    let mut blocks = Vec::new();
+    // Request id -> the tool input, which an "allow" answer has to send back.
+    let mut asked: HashMap<String, Value> = HashMap::new();
     let mut outcome = None;
-    while let Some(line) = lines.next_line().await? {
-        match parse_line(&line) {
-            Some(Event::Delta(delta)) => {
-                on_delta(&delta);
-                text.push_str(&delta);
+    loop {
+        tokio::select! {
+            line = lines.next_line() => {
+                let Some(line) = line? else { break };
+                match parse_line(&line) {
+                    Some(Line::Events(events)) => {
+                        for event in events {
+                            if let Event::Permission { request_id, input, .. } = &event {
+                                asked.insert(request_id.clone(), input.clone());
+                            }
+                            apply(&mut blocks, &event);
+                            on_event(&event);
+                        }
+                    }
+                    Some(end) => {
+                        outcome = Some(end);
+                        stdin = None;
+                    }
+                    None => {}
+                }
             }
-            Some(end) => outcome = Some(end),
-            None => {}
+            Some((request_id, allow)) = next_answer(&mut tools) => {
+                if let (Some(input), Some(stdin)) = (asked.remove(&request_id), stdin.as_mut()) {
+                    let response = if allow {
+                        json!({ "behavior": "allow", "updatedInput": input })
+                    } else {
+                        json!({ "behavior": "deny", "message": "The user denied this tool call." })
+                    };
+                    send(stdin, json!({
+                        "type": "control_response",
+                        "response": { "subtype": "success", "request_id": request_id, "response": response },
+                    }))
+                    .await?;
+                }
+            }
         }
     }
 
-    let output = child.wait_with_output().await?;
+    let status = child.wait().await?;
     match outcome {
-        Some(Event::Done) => Ok(text),
-        Some(Event::Failed(message)) => Err(AppError { message }),
+        Some(Line::Done) => Ok(blocks),
+        Some(Line::Failed(message)) => Err(AppError { message }),
         _ => Err(AppError {
-            message: format!(
-                "claude exited with {}: {}",
-                output.status,
-                String::from_utf8_lossy(&output.stderr).trim()
-            ),
+            message: format!("claude exited with {status}: {}", stderr.await.unwrap_or_default().trim()),
         }),
     }
 }
@@ -287,7 +479,7 @@ mod tests {
             config_dir: std::env::temp_dir().join("claude-lite-test-env"),
             api_key: None,
         };
-        let cmd = command(&profile).unwrap();
+        let cmd = command(&profile, None).unwrap();
         for var in AUTH_ENV {
             assert_eq!(env_of(&cmd, var), Some(None), "{var} must be removed");
         }
@@ -303,16 +495,23 @@ mod tests {
             config_dir: std::env::temp_dir().join("claude-lite-test-env"),
             api_key: Some("sk-test".into()),
         };
-        let cmd = command(&profile).unwrap();
+        let cmd = command(&profile, None).unwrap();
         assert_eq!(env_of(&cmd, "ANTHROPIC_API_KEY"), Some(Some("sk-test".into())));
         assert_eq!(env_of(&cmd, "ANTHROPIC_AUTH_TOKEN"), Some(None));
         assert_eq!(env_of(&cmd, "CLAUDE_CODE_OAUTH_TOKEN"), Some(None));
     }
 
+    fn events(line: &str) -> Vec<Event> {
+        match parse_line(line) {
+            Some(Line::Events(events)) => events,
+            other => panic!("expected events, got {other:?}"),
+        }
+    }
+
     #[test]
     fn parse_line_reads_text_deltas() {
         let line = r#"{"type":"stream_event","event":{"type":"content_block_delta","delta":{"type":"text_delta","text":"Hello"}}}"#;
-        assert_eq!(parse_line(line), Some(Event::Delta("Hello".into())));
+        assert_eq!(events(line), [Event::Text { delta: "Hello".into() }]);
     }
 
     #[test]
@@ -327,28 +526,128 @@ mod tests {
     fn parse_line_reads_results() {
         assert_eq!(
             parse_line(r#"{"type":"result","is_error":false,"result":"hi"}"#),
-            Some(Event::Done)
+            Some(Line::Done)
         );
         assert_eq!(
             parse_line(r#"{"type":"result","is_error":true,"result":"Not logged in"}"#),
-            Some(Event::Failed("Not logged in".into()))
+            Some(Line::Failed("Not logged in".into()))
         );
         assert_eq!(
             parse_line(r#"{"type":"result","is_error":true,"errors":["No conversation found"]}"#),
-            Some(Event::Failed("No conversation found".into()))
+            Some(Line::Failed("No conversation found".into()))
         );
+    }
+
+    // The tool lines below are cut down from what the real CLI printed.
+    #[test]
+    fn parse_line_reads_tool_calls_and_results() {
+        let call = r#"{"type":"assistant","message":{"content":[{"type":"tool_use","id":"t1","name":"Read","input":{"file_path":"/p/notes.txt"}}]},"parent_tool_use_id":null}"#;
+        assert_eq!(
+            events(call),
+            [Event::ToolUse { id: "t1".into(), name: "Read".into(), input: json!({ "file_path": "/p/notes.txt" }) }]
+        );
+
+        let text = r#"{"type":"assistant","message":{"content":[{"type":"text","text":"already streamed"}]},"parent_tool_use_id":null}"#;
+        assert_eq!(events(text), []);
+
+        let result = r#"{"type":"user","message":{"content":[{"tool_use_id":"t1","type":"tool_result","content":"1\tkumquat"}]},"parent_tool_use_id":null}"#;
+        assert_eq!(
+            events(result),
+            [Event::ToolResult { id: "t1".into(), content: "1\tkumquat".into(), is_error: false }]
+        );
+
+        let denied = r#"{"type":"user","message":{"content":[{"type":"tool_result","content":[{"type":"text","text":"User denied"}],"is_error":true,"tool_use_id":"t2"}]}}"#;
+        assert_eq!(
+            events(denied),
+            [Event::ToolResult { id: "t2".into(), content: "User denied".into(), is_error: true }]
+        );
+    }
+
+    #[test]
+    fn parse_line_skips_what_happens_inside_a_subagent() {
+        let line = r#"{"type":"stream_event","event":{"type":"content_block_delta","delta":{"type":"text_delta","text":"inner"}},"parent_tool_use_id":"t1"}"#;
+        assert_eq!(parse_line(line), None);
+    }
+
+    #[test]
+    fn parse_line_reads_permission_requests() {
+        let line = r#"{"type":"control_request","request_id":"r1","request":{"subtype":"can_use_tool","tool_name":"Write","input":{"file_path":"/p/bye.txt","content":"bye"},"tool_use_id":"t2"}}"#;
+        assert_eq!(
+            events(line),
+            [Event::Permission {
+                request_id: "r1".into(),
+                tool_use_id: "t2".into(),
+                tool_name: "Write".into(),
+                input: json!({ "file_path": "/p/bye.txt", "content": "bye" }),
+            }]
+        );
+        let other = r#"{"type":"control_request","request_id":"r2","request":{"subtype":"hook_callback"}}"#;
+        assert_eq!(parse_line(other), None);
+    }
+
+    #[test]
+    fn result_text_cuts_long_results_on_a_character_boundary() {
+        let long = "é".repeat(MAX_RESULT_CHARS + 1);
+        let cut = result_text(&json!(long));
+        assert!(cut.ends_with("(truncated)"));
+        assert_eq!(cut.chars().filter(|c| *c == 'é').count(), MAX_RESULT_CHARS);
+        assert_eq!(result_text(&json!("short")), "short");
+    }
+
+    #[test]
+    fn apply_builds_the_turn_in_order_and_stores_it_as_tagged_json() {
+        let mut blocks = Vec::new();
+        for event in [
+            Event::Text { delta: "Let me ".into() },
+            Event::Text { delta: "look.".into() },
+            Event::ToolUse { id: "t1".into(), name: "Read".into(), input: json!({}) },
+            Event::Permission {
+                request_id: "r".into(),
+                tool_use_id: "t1".into(),
+                tool_name: "Read".into(),
+                input: json!({}),
+            },
+            Event::ToolResult { id: "t1".into(), content: "kumquat".into(), is_error: false },
+            Event::Text { delta: "Found it.".into() },
+        ] {
+            apply(&mut blocks, &event);
+        }
+        assert_eq!(text_of(&blocks), "Let me look.\n\nFound it.");
+        assert_eq!(
+            serde_json::to_value(&blocks).unwrap(),
+            json!([
+                { "type": "text", "text": "Let me look." },
+                { "type": "tool", "id": "t1", "name": "Read", "input": {}, "result": "kumquat", "is_error": false },
+                { "type": "text", "text": "Found it." },
+            ])
+        );
+    }
+
+    #[test]
+    fn events_reach_the_ui_tagged_by_kind() {
+        let event = Event::ToolResult { id: "t1".into(), content: "ok".into(), is_error: false };
+        assert_eq!(
+            serde_json::to_value(event).unwrap(),
+            json!({ "kind": "tool_result", "id": "t1", "content": "ok", "is_error": false })
+        );
+    }
+
+    fn real_profile() -> Profile {
+        Profile {
+            config_dir: std::env::temp_dir().join(format!("claude-lite-test-{}", uuid::Uuid::new_v4())),
+            api_key: std::env::var("ANTHROPIC_API_KEY").ok(),
+        }
+    }
+
+    fn say(text: &str) -> MessageContent {
+        MessageContent::Text(text.to_string())
     }
 
     /// Talks to the real CLI and API: `cargo test -- --ignored`, with ANTHROPIC_API_KEY set.
     #[tokio::test]
     #[ignore]
     async fn real_cli_streams_resumes_and_takes_a_system_prompt() {
-        let dir = std::env::temp_dir().join(format!("claude-lite-test-{}", uuid::Uuid::new_v4()));
-        let profile = Profile {
-            config_dir: dir.clone(),
-            api_key: std::env::var("ANTHROPIC_API_KEY").ok(),
-        };
-        let say = |text: &str| MessageContent::Text(text.to_string());
+        let profile = real_profile();
         let id = uuid::Uuid::new_v4().to_string();
 
         let mut streamed = String::new();
@@ -358,12 +657,17 @@ mod tests {
             "haiku",
             None,
             &say("Remember the word kumquat. Reply with OK."),
-            |delta| streamed.push_str(delta),
+            None,
+            |event| {
+                if let Event::Text { delta } = event {
+                    streamed.push_str(delta);
+                }
+            },
         )
         .await
         .unwrap();
-        assert!(!first.is_empty());
-        assert_eq!(first, streamed);
+        assert!(!streamed.is_empty());
+        assert_eq!(text_of(&first), streamed);
 
         let second = run(
             &profile,
@@ -371,10 +675,12 @@ mod tests {
             "haiku",
             None,
             &say("Which word did I ask you to remember?"),
+            None,
             |_| {},
         )
         .await
         .unwrap();
+        let second = text_of(&second);
         assert!(second.to_lowercase().contains("kumquat"), "got: {second}");
 
         let pong = run(
@@ -383,10 +689,12 @@ mod tests {
             "haiku",
             Some("Reply with the single word PONG and nothing else."),
             &say("hi"),
+            None,
             |_| {},
         )
         .await
         .unwrap();
+        let pong = text_of(&pong);
         assert!(pong.contains("PONG"), "got: {pong}");
 
         let missing = run(
@@ -395,13 +703,76 @@ mod tests {
             "haiku",
             None,
             &say("hi"),
+            None,
             |_| {},
         )
         .await
         .unwrap_err();
         assert!(missing.message.contains("No conversation found"), "got: {}", missing.message);
 
-        std::fs::remove_dir_all(dir).ok();
+        std::fs::remove_dir_all(profile.config_dir).ok();
+    }
+
+    /// Real CLI and API again: tools in a throwaway folder, and both answers to a permission prompt.
+    #[tokio::test]
+    #[ignore]
+    async fn real_cli_runs_tools_and_obeys_permission_answers() {
+        let profile = real_profile();
+        let folder = std::env::temp_dir().join(format!("claude-lite-test-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::write(folder.join("notes.txt"), "The secret word is kumquat.\n").unwrap();
+        let (answer, answers) = mpsc::unbounded_channel();
+        let mut tools = Tools { cwd: folder.clone(), permission_mode: "manual".into(), answers };
+        let id = uuid::Uuid::new_v4().to_string();
+
+        // Reading inside the folder needs no permission.
+        let mut seen = Vec::new();
+        let read = run(
+            &profile,
+            &Session::New(id.clone()),
+            "haiku",
+            None,
+            &say("Read notes.txt with the Read tool and tell me the secret word."),
+            Some(&mut tools),
+            |event| seen.push(event.clone()),
+        )
+        .await
+        .unwrap();
+        assert!(seen.iter().any(|e| matches!(e, Event::ToolUse { name, .. } if name == "Read")), "{seen:?}");
+        assert!(!seen.iter().any(|e| matches!(e, Event::Permission { .. })), "{seen:?}");
+        assert!(
+            read.iter().any(|b| matches!(b, Block::Tool { result: Some(r), is_error: false, .. } if r.contains("kumquat"))),
+            "{read:?}"
+        );
+        assert!(text_of(&read).to_lowercase().contains("kumquat"));
+
+        // Writing asks first. Each turn answers every prompt the same way.
+        for (file, allow) in [("allowed.txt", true), ("denied.txt", false)] {
+            let mut asked = 0;
+            let blocks = run(
+                &profile,
+                &Session::Resume(id.clone()),
+                "haiku",
+                None,
+                &say(&format!("Create the file {file} containing hi. If you are not allowed to, stop.")),
+                Some(&mut tools),
+                |event| {
+                    if let Event::Permission { request_id, .. } = event {
+                        asked += 1;
+                        answer.send((request_id.clone(), allow)).unwrap();
+                    }
+                },
+            )
+            .await
+            .unwrap();
+            assert!(asked > 0, "no permission prompt for {file}: {blocks:?}");
+            assert_eq!(folder.join(file).exists(), allow, "{file}: {blocks:?}");
+            let refused = blocks.iter().any(|b| matches!(b, Block::Tool { is_error: true, .. }));
+            assert_eq!(refused, !allow, "{file}: {blocks:?}");
+        }
+
+        std::fs::remove_dir_all(folder).ok();
+        std::fs::remove_dir_all(profile.config_dir).ok();
     }
 
     #[test]

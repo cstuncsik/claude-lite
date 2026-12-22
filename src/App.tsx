@@ -6,17 +6,11 @@ import { useChatsStore } from './store/chats';
 import './App.css';
 
 function App() {
-  const { appendStreamDelta, finalizeStreamedMessage } = useChatsStore();
+  const { handleStreamChunk } = useChatsStore();
 
   useEffect(() => {
     // Listen for streaming chunks
-    const unlisten = onStreamChunk((chunk) => {
-      if (chunk.done) {
-        finalizeStreamedMessage();
-      } else {
-        appendStreamDelta(chunk.delta);
-      }
-    });
+    const unlisten = onStreamChunk(handleStreamChunk);
 
     return () => {
       unlisten.then((fn: () => void) => fn());
