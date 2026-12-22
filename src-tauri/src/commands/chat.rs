@@ -73,6 +73,20 @@ pub struct MessageDocument {
     name: String,
 }
 
+fn check_effort(effort: Option<&str>) -> Result<()> {
+    match effort {
+        Some(effort) if !engine::EFFORTS.contains(&effort) => Err(AppError {
+            message: format!("Unknown effort: {effort}"),
+        }),
+        _ => Ok(()),
+    }
+}
+
+/// What goes into `messages.blocks`: the turn as JSON when it has more than text.
+fn stored_blocks(blocks: &[engine::Block]) -> Option<String> {
+    engine::has_more_than_text(blocks).then(|| serde_json::to_string(blocks).ok()).flatten()
+}
+
 #[tauri::command]
 pub async fn send_message(
     app: AppHandle,
@@ -85,13 +99,7 @@ pub async fn send_message(
     effort: Option<String>,
     documents: Option<Vec<MessageDocument>>,
 ) -> Result<Message> {
-    if let Some(effort) = &effort {
-        if !engine::EFFORTS.contains(&effort.as_str()) {
-            return Err(AppError {
-                message: format!("Unknown effort: {effort}"),
-            });
-        }
-    }
+    check_effort(effort.as_deref())?;
 
     // A chat runs as the profile that owns it, whichever profile is on screen.
     let profile = state
@@ -179,9 +187,7 @@ pub async fn send_message(
 
     // Save assistant message
     let mut assistant_message = Message::new_assistant(chat_id.clone(), engine::text_of(&blocks));
-    if engine::has_more_than_text(&blocks) {
-        assistant_message.blocks = Some(serde_json::to_string(&blocks)?);
-    }
+    assistant_message.blocks = stored_blocks(&blocks);
     db::create_message(&state.db, assistant_message.clone()).await?;
 
     Ok(assistant_message)
@@ -244,4 +250,30 @@ pub async fn generate_title(
     )
     .await?;
     Ok(engine::text_of(&title).trim().to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::engine::Block;
+
+    #[test]
+    fn an_effort_the_cli_does_not_know_is_refused() {
+        assert_eq!(check_effort(Some("bogus")).unwrap_err().message, "Unknown effort: bogus");
+        for effort in ["low", "medium", "high", "xhigh", "max"] {
+            check_effort(Some(effort)).expect(effort);
+        }
+        check_effort(None).unwrap();
+    }
+
+    #[test]
+    fn only_a_turn_with_more_than_text_is_stored_as_blocks() {
+        let text = || Block::Text { text: "hi".into() };
+        let thinking = Block::Thinking { text: "hm".into() };
+        assert_eq!(
+            stored_blocks(&[thinking, text()]).as_deref(),
+            Some(r#"[{"type":"thinking","text":"hm"},{"type":"text","text":"hi"}]"#)
+        );
+        assert_eq!(stored_blocks(&[text()]), None);
+    }
 }
