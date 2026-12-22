@@ -66,7 +66,8 @@ export default function MessageInput() {
     if (currentChat && textareaRef.current) {
       textareaRef.current.focus();
     }
-  }, [currentChat]);
+    // The id, not the object: a new title replaces the object and must not move the focus.
+  }, [currentChat?.id]);
 
   const isImageFile = (file: File) => file.type.startsWith('image/');
   const isDocumentFile = (file: File) => {

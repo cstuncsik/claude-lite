@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { render, screen, waitFor, within } from '@testing-library/react';
+import { act, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import type { Chat } from '../lib/types';
 
@@ -91,6 +91,21 @@ describe('MessageInput', () => {
     expect(trigger).toHaveFocus();
     await send('hi');
     expect(vi.mocked(api.sendMessage).mock.calls[0][3]).toBe('opus');
+  });
+
+  it('leaves focus where it is when the same chat gets a new title', () => {
+    render(
+      <>
+        <MessageInput />
+        <input aria-label="Elsewhere" />
+      </>,
+    );
+    const elsewhere = screen.getByRole('textbox', { name: 'Elsewhere' });
+    elsewhere.focus();
+
+    act(() => useChatsStore.setState({ currentChat: { ...chat, title: 'Named' } }));
+
+    expect(elsewhere).toHaveFocus();
   });
 
   it('closes the effort menu when the model menu opens', async () => {

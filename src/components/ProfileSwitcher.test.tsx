@@ -51,7 +51,8 @@ describe('ProfileSwitcher MCP servers', () => {
     expect(await screen.findByRole('textbox', { name: 'MCP servers JSON' })).toHaveValue(stored);
     expect(api.getMcpConfig).toHaveBeenCalledWith('home');
     expect(toggle).toHaveAttribute('aria-expanded', 'true');
-    expect(editor()).toHaveFocus();
+    // A late load must not pull focus out of whatever the user is typing in.
+    expect(editor()).not.toHaveFocus();
   });
 
   it('saves the edited text and says so until it changes again', async () => {
