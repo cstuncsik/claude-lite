@@ -1,0 +1,46 @@
+src/components/ChatView.tsx
+  s_031694e90ce1ad::t_2165ff6230e833 402
+src-tauri/src/db/mod.rs
+  s_031694e90ce1ad::t_7f510d2a3f1d2c 347,373
+  s_031694e90ce1ad::t_f65a35d86ce031 474-476,491-497
+src-tauri/src/commands/chat.rs
+  s_031694e90ce1ad::t_7f510d2a3f1d2c 85,88-95,156
+  s_031694e90ce1ad::t_48c65c72759b03 240
+src/components/MessageInput.tsx
+  s_031694e90ce1ad::t_2165ff6230e833 4,14-23,41,46,210,283-284,333-372,377-378,388,396
+src/store/chats.test.ts
+  s_031694e90ce1ad::t_df8f3d85c1256a 88-89,183-189
+  s_031694e90ce1ad::t_a7ca0b15b3ee4f 190-191
+src/lib/tauri.ts
+  s_031694e90ce1ad::t_2165ff6230e833 3,46,53
+src/lib/types.ts
+  s_031694e90ce1ad::t_2165ff6230e833 36-38
+src/store/chats.ts
+  s_031694e90ce1ad::t_2165ff6230e833 2,22,117,143,168
+src-tauri/src/db/models.rs
+  s_031694e90ce1ad::t_f65a35d86ce031 118,123-126,134-145
+src-tauri/src/engine.rs
+  s_031694e90ce1ad::t_7f510d2a3f1d2c 34-36,301,319-321,351,357
+  s_031694e90ce1ad::t_f65a35d86ce031 690,702-712,737,755,770,786,798-821,829,869
+  s_031694e90ce1ad::t_79e10a102c21f0 892
+src/components/MessageInput.test.tsx
+  s_031694e90ce1ad::t_df8f3d85c1256a 1-62
+src/lib/tauri.test.ts
+  s_031694e90ce1ad::t_df8f3d85c1256a 34,42,50,57
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "173df60e98611456968e9c66c2c6d3a6d06464fe",
+  "prompts": {},
+  "sessions": {
+    "s_031694e90ce1ad": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "a0fe0590-312a-40bd-b531-107b05699ad4",
+        "model": "claude-fable-5-2"
+      },
+      "human_author": "Csaba Tuncsik <csaba.tuncsik@gmail.com>"
+    }
+  }
+}
