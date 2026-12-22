@@ -56,13 +56,14 @@ const markdownComponents: Components = {
 	},
 };
 
-function Markdown({ className = "", children }: { className?: string; children: string }) {
+// Memoized, like the two below: a streamed delta changes one block and re-renders them all.
+const Markdown = memo(function Markdown({ className = "", children }: { className?: string; children: string }) {
 	return (
 		<div className={`prose prose-invert max-w-none min-w-0 ${className}`}>
 			<ReactMarkdown components={markdownComponents}>{children}</ReactMarkdown>
 		</div>
 	);
-}
+});
 
 /** The one input field that says what a tool call is about, for its collapsed line. */
 function toolSummary(input: unknown): string {
@@ -74,7 +75,7 @@ function toolSummary(input: unknown): string {
 
 const toolBody = "px-3 py-2 border-t border-slate-700/60 text-xs font-mono whitespace-pre-wrap break-words max-h-64 overflow-y-auto";
 
-function ToolCall({ block }: { block: Extract<Block, { type: "tool" }> }) {
+const ToolCall = memo(function ToolCall({ block }: { block: Extract<Block, { type: "tool" }> }) {
 	const status = block.result === null ? "…" : block.is_error ? "failed" : "done";
 	return (
 		<details className="my-2 rounded-lg border border-slate-700/60 bg-slate-900/60 text-sm">
@@ -91,9 +92,9 @@ function ToolCall({ block }: { block: Extract<Block, { type: "tool" }> }) {
 			)}
 		</details>
 	);
-}
+});
 
-function Thinking({ text }: { text: string }) {
+const Thinking = memo(function Thinking({ text }: { text: string }) {
 	return (
 		<details className="my-2 rounded-lg border border-slate-700/60 bg-slate-900/60 text-sm">
 			<summary className="px-3 py-2 cursor-pointer text-slate-400">Thinking</summary>
@@ -102,7 +103,7 @@ function Thinking({ text }: { text: string }) {
 			</div>
 		</details>
 	);
-}
+});
 
 function Blocks({ blocks }: { blocks: Block[] }) {
 	return (
@@ -205,9 +206,14 @@ export default function ChatView() {
 		messagesEndRef.current?.scrollIntoView({ behavior: "smooth" });
 	};
 
+	const notConnected = ((currentChat && mcpServers[currentChat.id]) ?? [])
+		.filter((server) => server.status !== "connected")
+		.map((server) => `${server.name} (${server.status})`)
+		.join(", ");
+
 	useEffect(() => {
 		scrollToBottom();
-	}, [messages, streamingBlocks, permissions, mcpServers]);
+	}, [messages, streamingBlocks, permissions, notConnected]);
 
 	useEffect(() => {
 		// Highlight code blocks
@@ -250,9 +256,6 @@ export default function ChatView() {
 	// The running turn shows only in its own chat. After a failure, what streamed stays up.
 	const streaming =
 		streamingChatId === currentChat.id && (isSending || streamingBlocks.length > 0);
-	const notConnected = (mcpServers[currentChat.id] ?? [])
-		.filter((server) => server.status !== "connected")
-		.map((server) => `${server.name} (${server.status})`);
 
 	return (
 		<div className="relative grid grid-rows-[1fr_auto] min-h-full overflow-y-auto">
@@ -459,7 +462,7 @@ export default function ChatView() {
 
 					{/* Always mounted, so the live region announces. Hidden from sight while empty. */}
 					<p role="status" className="px-4 text-xs text-orange-200 break-words empty:sr-only">
-						{notConnected.length > 0 ? `MCP servers: ${notConnected.join(", ")}` : null}
+						{notConnected ? `MCP servers: ${notConnected}` : null}
 					</p>
 
 					{error && (

@@ -46,6 +46,9 @@ export default function MessageInput() {
   const [selectedEffort, setSelectedEffort] = useState(EFFORTS[0]);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
+  // Focus goes back to the button that opened a menu once an option is picked.
+  const effortTriggerRef = useRef<HTMLButtonElement>(null);
+  const modelTriggerRef = useRef<HTMLButtonElement>(null);
 
   const adjustHeight = () => {
     const textarea = textareaRef.current;
@@ -335,6 +338,7 @@ export default function MessageInput() {
               {/* Effort Selector */}
               <div className="relative">
                 <button
+                  ref={effortTriggerRef}
                   type="button"
                   aria-expanded={openMenu === 'effort'}
                   onClick={() => setOpenMenu(openMenu === 'effort' ? null : 'effort')}
@@ -347,7 +351,7 @@ export default function MessageInput() {
                 </button>
 
                 {openMenu === 'effort' && (
-                  <div role="group" aria-label="Effort" className="absolute bottom-full right-0 mb-2 w-48 bg-slate-800 border border-slate-700 rounded-xl shadow-2xl overflow-hidden">
+                  <div role="group" aria-label="Effort" className="absolute bottom-full right-0 mb-2 w-48 flex flex-col bg-slate-800 border border-slate-700 rounded-xl shadow-2xl overflow-hidden">
                     {EFFORTS.map((effort) => (
                       <button
                         key={effort.name}
@@ -356,6 +360,7 @@ export default function MessageInput() {
                         onClick={() => {
                           setSelectedEffort(effort);
                           setOpenMenu(null);
+                          effortTriggerRef.current?.focus();
                         }}
                         className={`w-full text-left px-4 py-2.5 text-sm transition-colors cursor-pointer ${
                           selectedEffort.name === effort.name
@@ -373,6 +378,7 @@ export default function MessageInput() {
               {/* Model Selector */}
               <div className="relative">
                 <button
+                  ref={modelTriggerRef}
                   type="button"
                   aria-expanded={openMenu === 'model'}
                   onClick={() => setOpenMenu(openMenu === 'model' ? null : 'model')}
@@ -386,14 +392,16 @@ export default function MessageInput() {
 
                 {/* Dropdown */}
                 {openMenu === 'model' && (
-                  <div className="absolute bottom-full right-0 mb-2 w-48 bg-slate-800 border border-slate-700 rounded-xl shadow-2xl overflow-hidden">
+                  <div role="group" aria-label="Model" className="absolute bottom-full right-0 mb-2 w-48 flex flex-col bg-slate-800 border border-slate-700 rounded-xl shadow-2xl overflow-hidden">
                     {MODELS.map((model) => (
                       <button
                         key={model.id}
                         type="button"
+                        aria-pressed={selectedModel.id === model.id}
                         onClick={() => {
                           setSelectedModel(model);
                           setOpenMenu(null);
+                          modelTriggerRef.current?.focus();
                         }}
                         className={`w-full text-left px-4 py-2.5 text-sm transition-colors cursor-pointer ${
                           selectedModel.id === model.id

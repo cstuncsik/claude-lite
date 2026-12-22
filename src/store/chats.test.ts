@@ -138,7 +138,8 @@ describe('useChatsStore', () => {
   });
 
   it('keeps the MCP servers the running chat reported', () => {
-    useChatsStore.setState({ streamingChatId: 'c1' });
+    // Another chat is on screen: the entry goes under the chat that reported it.
+    useChatsStore.setState({ streamingChatId: 'c1', currentChat: makeChat({ id: 'c2' }) });
     const { handleStreamChunk } = useChatsStore.getState();
     const servers = [{ name: 'echo', status: 'connected' }, { name: 'broken', status: 'failed' }];
 

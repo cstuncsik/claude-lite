@@ -51,6 +51,7 @@ describe('ProfileSwitcher MCP servers', () => {
     expect(await screen.findByRole('textbox', { name: 'MCP servers JSON' })).toHaveValue(stored);
     expect(api.getMcpConfig).toHaveBeenCalledWith('home');
     expect(toggle).toHaveAttribute('aria-expanded', 'true');
+    expect(editor()).toHaveFocus();
   });
 
   it('saves the edited text and says so until it changes again', async () => {
@@ -85,7 +86,7 @@ describe('ProfileSwitcher MCP servers', () => {
 
   it('drops the refusal message when it is closed', async () => {
     vi.mocked(api.saveMcpConfig).mockRejectedValue('Server "echo": unknown type');
-    await openEditor();
+    const toggle = await openEditor();
     await save();
     await screen.findByRole('alert');
 
@@ -93,21 +94,30 @@ describe('ProfileSwitcher MCP servers', () => {
 
     expect(screen.queryByRole('alert')).not.toBeInTheDocument();
     expect(editor()).not.toBeInTheDocument();
+    expect(toggle).toHaveFocus();
   });
 
-  it('does not say saved when reopened after a save that finished while closed', async () => {
+  it('keeps an error that is not about the servers when it is closed', async () => {
+    await openEditor();
+    act(() => useProfilesStore.setState({ error: 'Login failed' }));
+
+    await userEvent.click(screen.getByRole('button', { name: 'Close' }));
+
+    expect(screen.getByRole('alert')).toHaveTextContent('Login failed');
+    expect(editor()).not.toBeInTheDocument();
+  });
+
+  it('cannot be closed while a save runs', async () => {
     let finish = () => {};
     vi.mocked(api.saveMcpConfig).mockReturnValue(new Promise<void>((resolve) => (finish = resolve)));
-    const toggle = await openEditor();
+    await openEditor();
     await save();
-    await userEvent.click(screen.getByRole('button', { name: 'Close' }));
+
+    expect(screen.getByRole('button', { name: 'Close' })).toBeDisabled();
     await act(async () => finish());
 
-    await waitFor(() => expect(toggle).toBeEnabled());
-    await userEvent.click(toggle);
-
-    expect(await screen.findByRole('textbox', { name: 'MCP servers JSON' })).toBeInTheDocument();
-    expect(screen.queryByText('Saved')).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Close' })).toBeEnabled();
+    expect(screen.getByText('Saved')).toBeInTheDocument();
   });
 
   it('closes when the profile changes', async () => {
@@ -131,5 +141,16 @@ describe('ProfileSwitcher MCP servers', () => {
 
     expect(editor()).not.toBeInTheDocument();
     expect(api.saveMcpConfig).not.toHaveBeenCalled();
+
+    // Opened again, the editor belongs to the new profile.
+    vi.mocked(api.getMcpConfig).mockResolvedValue(stored);
+    const toggle = screen.getByRole('button', { name: 'MCP servers' });
+    await waitFor(() => expect(toggle).toBeEnabled());
+    await userEvent.click(toggle);
+    fireEvent.change(await screen.findByRole('textbox', { name: 'MCP servers JSON' }), { target: { value: edited } });
+    await save();
+
+    expect(api.getMcpConfig).toHaveBeenLastCalledWith('work');
+    expect(api.saveMcpConfig).toHaveBeenCalledWith('work', edited);
   });
 });

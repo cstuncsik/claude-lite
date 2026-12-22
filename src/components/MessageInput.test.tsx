@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { render, screen, waitFor } from '@testing-library/react';
+import { render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import type { Chat } from '../lib/types';
 
@@ -33,7 +33,35 @@ describe('MessageInput', () => {
     expect(api.sendMessage).toHaveBeenCalledWith('c1', 'hi', undefined, 'sonnet', [], undefined, []);
   });
 
-  it('sends the chosen effort and keeps it chosen', async () => {
+  it.each([
+    ['Low', 'low'],
+    ['Medium', 'medium'],
+    ['High', 'high'],
+    ['XHigh', 'xhigh'],
+    ['Max', 'max'],
+  ])('sends the effort %s as %s', async (name, effort) => {
+    render(<MessageInput />);
+
+    await userEvent.click(screen.getByRole('button', { name: 'Effort: Default' }));
+    await userEvent.click(screen.getByRole('button', { name }));
+    await send('hi');
+
+    expect(vi.mocked(api.sendMessage).mock.calls[0][5]).toBe(effort);
+  });
+
+  it('sends no effort after going back to Default', async () => {
+    render(<MessageInput />);
+
+    await userEvent.click(screen.getByRole('button', { name: 'Effort: Default' }));
+    await userEvent.click(screen.getByRole('button', { name: 'High' }));
+    await userEvent.click(screen.getByRole('button', { name: 'Effort: High' }));
+    await userEvent.click(screen.getByRole('button', { name: 'Default' }));
+    await send('hi');
+
+    expect(vi.mocked(api.sendMessage).mock.calls[0][5]).toBeUndefined();
+  });
+
+  it('keeps the chosen effort marked and returns to the button that opened the menu', async () => {
     render(<MessageInput />);
     const trigger = screen.getByRole('button', { name: 'Effort: Default' });
     expect(trigger).toHaveAttribute('aria-expanded', 'false');
@@ -41,12 +69,28 @@ describe('MessageInput', () => {
     await userEvent.click(trigger);
     expect(trigger).toHaveAttribute('aria-expanded', 'true');
     await userEvent.click(screen.getByRole('button', { name: 'High' }));
-    await send('hi');
 
-    expect(vi.mocked(api.sendMessage).mock.calls[0][5]).toBe('high');
-    await userEvent.click(screen.getByRole('button', { name: 'Effort: High' }));
+    expect(trigger).toHaveAccessibleName('Effort: High');
+    expect(trigger).toHaveFocus();
+    await userEvent.click(trigger);
     expect(screen.getByRole('button', { name: 'High' })).toHaveAttribute('aria-pressed', 'true');
     expect(screen.getByRole('button', { name: 'Low' })).toHaveAttribute('aria-pressed', 'false');
+  });
+
+  it('marks the chosen model and sends it', async () => {
+    render(<MessageInput />);
+    const trigger = screen.getByRole('button', { name: 'Sonnet' });
+
+    await userEvent.click(trigger);
+    const menu = within(screen.getByRole('group', { name: 'Model' }));
+    expect(menu.getByRole('button', { name: 'Sonnet' })).toHaveAttribute('aria-pressed', 'true');
+    expect(menu.getByRole('button', { name: 'Opus' })).toHaveAttribute('aria-pressed', 'false');
+    await userEvent.click(menu.getByRole('button', { name: 'Opus' }));
+
+    expect(trigger).toHaveAccessibleName('Opus');
+    expect(trigger).toHaveFocus();
+    await send('hi');
+    expect(vi.mocked(api.sendMessage).mock.calls[0][3]).toBe('opus');
   });
 
   it('closes the effort menu when the model menu opens', async () => {
