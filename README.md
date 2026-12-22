@@ -85,7 +85,8 @@ edit the JSON and save. It is the standard shape:
 - A server's tools and resources ask **Allow** or **Deny** like the built-in tools, in every
   mode, **Accept edits** and **Plan** included.
 - Only these servers are loaded. A project's `.mcp.json` and `.claude/settings.json` (hooks, env)
-  and your claude.ai connectors are not.
+  and your claude.ai connectors are not. Neither are the project folder's `CLAUDE.md`, skills,
+  commands and subagents.
 - Servers that did not connect are named under the chat.
 - Servers do not get the profile's API key in their environment. Commands the model runs (Bash)
   still do.

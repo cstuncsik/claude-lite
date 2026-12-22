@@ -75,7 +75,7 @@ pub async fn delete_profile(state: State<'_, AppState>, profile_id: String) -> R
         });
     }
 
-    let config_dir = state.profiles_dir.join(&profile_id);
+    let config_dir = state.config_dir(&profile_id);
     if profile.auth_kind == "subscription" && config_dir.exists() {
         // Best effort: drops the CLI's own keychain entry for this config dir.
         let _ = engine::logout(&engine::Profile {
@@ -121,7 +121,8 @@ pub async fn login_profile(state: State<'_, AppState>, profile_id: String) -> Re
     engine::auth_status(&profile).await
 }
 
-/// Refuses what the CLI (2.1.334) would drop or fail on. An error names the server and the
+/// Refuses what the CLI (2.1.334) would drop, and what would run a program the config does not
+/// name in full (a relative command, a `headersHelper`). An error names the server and the
 /// problem, never a value from the config or serde's own text: `env` values can be secrets.
 fn validate_mcp_config(text: &str) -> Result<()> {
     let config: Value = serde_json::from_str(text).map_err(|e| AppError {
@@ -211,7 +212,7 @@ fn write_mcp_config(config_dir: &Path, text: &str) -> Result<()> {
 pub async fn get_mcp_config(state: State<'_, AppState>, profile_id: String) -> Result<String> {
     // Looking the id up first keeps a made-up id out of the path.
     db::get_profile(&state.db, &profile_id).await?;
-    read_mcp_config(&state.profiles_dir.join(&profile_id))
+    read_mcp_config(&state.config_dir(&profile_id))
 }
 
 #[tauri::command]
@@ -221,7 +222,7 @@ pub async fn save_mcp_config(
     config: String,
 ) -> Result<()> {
     db::get_profile(&state.db, &profile_id).await?;
-    write_mcp_config(&state.profiles_dir.join(&profile_id), &config)
+    write_mcp_config(&state.config_dir(&profile_id), &config)
 }
 
 #[cfg(test)]
@@ -235,7 +236,9 @@ mod tests {
         format!(r#"{{"mcpServers":{{"{name}":{server}}}}}"#)
     }
 
+    /// The message a config is refused with. `SECRET` in the text stands for the marker.
     fn refusal(text: &str) -> String {
+        let text = &text.replace("SECRET", SECRET);
         let message = validate_mcp_config(text).expect_err(text).message;
         assert!(!message.contains(SECRET), "{message}");
         message
@@ -271,59 +274,68 @@ mod tests {
 
     #[test]
     fn refuses_text_that_is_not_json_and_says_where() {
-        assert!(refusal("not json s3cret-value").contains("not valid JSON"));
-        assert!(refusal(r#"{"mcpServers":{"a":{"command":"s3cret-value""#).contains("not valid JSON"));
+        assert!(refusal("not json SECRET").contains("not valid JSON"));
+        assert!(refusal(r#"{"mcpServers":{"a":{"command":"SECRET""#).contains("not valid JSON"));
         assert_eq!(
-            refusal("{\n  \"mcpServers\": s3cret-value\n}"),
+            refusal("{\n  \"mcpServers\": SECRET\n}"),
             "MCP config is not valid JSON (line 2, column 17)"
         );
     }
 
     #[test]
     fn refuses_a_config_without_a_servers_object() {
-        for text in ["{}", "[]", r#"{"mcpServers":[]}"#, r#"{"servers":{"a":{"command":"s3cret-value"}}}"#] {
+        for text in ["{}", "[]", r#"{"mcpServers":[]}"#, r#"{"servers":{"a":{"command":"SECRET"}}}"#] {
             assert_eq!(refusal(text), r#"MCP config needs a top-level "mcpServers" object"#);
         }
     }
 
     #[test]
     fn refuses_a_server_without_a_name() {
-        refusal(&with_server("", r#"{"command":"s3cret-value"}"#));
+        refusal(&with_server("", r#"{"command":"SECRET"}"#));
     }
 
     #[test]
     fn refuses_a_server_the_cli_would_not_start_and_names_it() {
-        for server in [
-            r#"{}"#,
-            r#"{"command":5,"env":{"K":"s3cret-value"}}"#,
-            r#"{"command":"","args":["s3cret-value"]}"#,
-            r#""s3cret-value""#,
+        let strings = "must be an object with string values";
+        for (server, problem) in [
+            (r#"{}"#, r#"needs a "command""#.to_string()),
+            (r#"{"command":5,"env":{"K":"SECRET"}}"#, r#"needs a "command""#.to_string()),
+            (r#"{"command":"","args":["SECRET"]}"#, r#"needs a "command""#.to_string()),
+            (r#""SECRET""#, "must be an object".to_string()),
             // The CLI drops these without a word.
-            r#"{"url":"https://s3cret-value"}"#,
-            r#"{"type":"http","command":"s3cret-value"}"#,
-            r#"{"type":"sse","command":"s3cret-value"}"#,
-            r#"{"command":"s3cret-value","type":5}"#,
-            r#"{"command":"s3cret-value","type":null}"#,
-            r#"{"command":"s3cret-value","type":"s3cret-value"}"#,
-            r#"{"command":"s3cret-value","args":"s3cret-value"}"#,
-            r#"{"command":"s3cret-value","args":["s3cret-value",1]}"#,
-            r#"{"command":"s3cret-value","env":{"K":5,"J":"s3cret-value"}}"#,
-            r#"{"type":"http","url":"https://s3cret-value","headers":{"K":5,"J":"s3cret-value"}}"#,
+            (r#"{"url":"https://SECRET"}"#, r#"needs a "command""#.to_string()),
+            (r#"{"type":"http","command":"SECRET"}"#, r#"needs a "url""#.to_string()),
+            (r#"{"type":"sse","command":"SECRET"}"#, r#"needs a "url""#.to_string()),
+            (r#"{"command":"SECRET","type":5}"#, "unknown type".to_string()),
+            (r#"{"command":"SECRET","type":null}"#, "unknown type".to_string()),
+            (r#"{"command":"SECRET","type":"SECRET"}"#, "unknown type".to_string()),
+            (r#"{"command":"SECRET","args":"SECRET"}"#, r#""args" must be a list of strings"#.to_string()),
+            (r#"{"command":"SECRET","args":["SECRET",1]}"#, r#""args" must be a list of strings"#.to_string()),
+            (r#"{"command":"SECRET","env":{"K":5,"J":"SECRET"}}"#, format!(r#""env" {strings}"#)),
+            (
+                r#"{"type":"http","url":"https://SECRET","headers":{"K":5,"J":"SECRET"}}"#,
+                format!(r#""headers" {strings}"#),
+            ),
         ] {
-            let message = refusal(&with_server("a", server));
-            assert!(message.starts_with(r#"Server "a": "#), "{server}: {message}");
+            assert_eq!(refusal(&with_server("a", server)), format!(r#"Server "a": {problem}"#), "{server}");
         }
     }
 
     #[test]
+    fn checks_every_server_not_only_the_first() {
+        let message = refusal(r#"{"mcpServers":{"a":{"command":"SECRET"},"b":{"args":["SECRET"]}}}"#);
+        assert_eq!(message, r#"Server "b": needs a "command""#);
+    }
+
+    #[test]
     fn says_unknown_type_without_repeating_it() {
-        let message = refusal(&with_server("a", r#"{"command":"x","type":"s3cret-value"}"#));
+        let message = refusal(&with_server("a", r#"{"command":"x","type":"SECRET"}"#));
         assert_eq!(message, r#"Server "a": unknown type"#);
     }
 
     #[test]
     fn refuses_a_relative_command() {
-        for command in ["./s3cret-value", "bin/s3cret-value"] {
+        for command in ["./SECRET", "bin/SECRET"] {
             let message = refusal(&with_server("a", &format!(r#"{{"command":"{command}"}}"#)));
             assert_eq!(message, r#"Server "a": command must be a program name or a full path"#);
         }
@@ -332,8 +344,8 @@ mod tests {
     #[test]
     fn refuses_a_headers_helper_on_any_server() {
         for server in [
-            r#"{"type":"http","url":"https://s3cret-value","headersHelper":"s3cret-value"}"#,
-            r#"{"command":"s3cret-value","headersHelper":"s3cret-value"}"#,
+            r#"{"type":"http","url":"https://SECRET","headersHelper":"SECRET"}"#,
+            r#"{"command":"SECRET","headersHelper":"SECRET"}"#,
         ] {
             let message = refusal(&with_server("a", server));
             assert_eq!(message, r#"Server "a": "headersHelper" is not supported"#, "{server}");
@@ -373,6 +385,7 @@ mod tests {
         assert!(write_mcp_config(&dir, "not json").is_err());
 
         assert_eq!(read_mcp_config(&dir).unwrap(), good);
+        assert!(!dir.join("claude-lite-mcp.json.tmp").exists());
         std::fs::remove_dir_all(dir).ok();
     }
 

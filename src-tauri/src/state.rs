@@ -28,6 +28,10 @@ impl AppState {
         self.active.lock().unwrap().clone()
     }
 
+    pub fn config_dir(&self, profile_id: &str) -> PathBuf {
+        self.profiles_dir.join(profile_id)
+    }
+
     /// What the engine needs to run as a stored profile. An API key profile without a key is
     /// an error: it must never fall through to some other credential.
     pub async fn engine_profile(&self, profile_id: &str) -> Result<engine::Profile> {
@@ -46,7 +50,7 @@ impl AppState {
             None
         };
         Ok(engine::Profile {
-            config_dir: self.profiles_dir.join(profile_id),
+            config_dir: self.config_dir(profile_id),
             api_key,
         })
     }

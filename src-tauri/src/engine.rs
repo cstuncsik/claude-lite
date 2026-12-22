@@ -272,7 +272,8 @@ fn parse_line(line: &str) -> Option<Line> {
             let delta = text(&delta["thinking"]).filter(|thinking| !thinking.is_empty())?;
             Some(Line::Events(vec![Event::Thinking { delta }]))
         }
-        // Text already came as deltas. A tool call is taken whole, once its input is complete.
+        // Text and thinking already came as deltas. A tool call is taken whole, once its input
+        // is complete.
         "assistant" => Some(Line::Events(
             content()
                 .filter(|block| block["type"] == "tool_use")
@@ -467,6 +468,7 @@ fn turn_command(
 /// Run one turn and return what the assistant said and did. `on_event` gets each piece as it
 /// streams. With `tools` the CLI works in the project folder and asks before risky tool calls;
 /// without, it can only talk.
+#[allow(clippy::too_many_arguments)]
 pub async fn run(
     profile: &Profile,
     session: &Session,
@@ -655,6 +657,8 @@ mod tests {
         assert_eq!(env_of(&cmd, "ANTHROPIC_API_KEY"), Some(Some("sk-test".into())));
         assert_eq!(env_of(&cmd, "ANTHROPIC_AUTH_TOKEN"), Some(None));
         assert_eq!(env_of(&cmd, "CLAUDE_CODE_OAUTH_TOKEN"), Some(None));
+        assert_eq!(env_of(&cmd, "CLAUDE_CODE_API_KEY_FILE_DESCRIPTOR"), Some(None));
+        assert_eq!(env_of(&cmd, "CLAUDE_CODE_OAUTH_TOKEN_FILE_DESCRIPTOR"), Some(None));
     }
 
     fn events(line: &str) -> Vec<Event> {
@@ -1038,7 +1042,7 @@ mod tests {
 
     fn real_profile() -> Profile {
         Profile {
-            config_dir: std::env::temp_dir().join(format!("claude-lite-test-{}", uuid::Uuid::new_v4())),
+            config_dir: temp_dir(),
             api_key: std::env::var("ANTHROPIC_API_KEY").ok(),
         }
     }
@@ -1219,7 +1223,7 @@ mod tests {
     #[ignore]
     async fn real_cli_runs_tools_and_obeys_permission_answers() {
         let profile = real_profile();
-        let folder = std::env::temp_dir().join(format!("claude-lite-test-{}", uuid::Uuid::new_v4()));
+        let folder = temp_dir();
         std::fs::create_dir_all(&folder).unwrap();
         std::fs::write(folder.join("notes.txt"), "The secret word is kumquat.\n").unwrap();
         let (answer, answers) = mpsc::unbounded_channel();
