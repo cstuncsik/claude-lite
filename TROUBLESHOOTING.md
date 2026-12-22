@@ -46,23 +46,21 @@ If you still see this error:
    cargo build --manifest-path src-tauri/Cargo.toml
    ```
 
-### 2. API Key Not Set
+### 2. Not Logged In
 
 **Symptoms:**
 ```
-Warning: ANTHROPIC_API_KEY not set in environment
+Not logged in · Please run /login
 ```
+or `No API key set for profile "..."`.
 
 **Solution:**
-1. Create a `.env` file in the project root:
-   ```bash
-   cp .env.example .env
-   ```
-2. Edit `.env` and add your API key:
-   ```
-   ANTHROPIC_API_KEY=sk-ant-your-actual-key-here
-   ```
-3. Restart the app
+The profile selected in the sidebar has no credentials yet. For a subscription profile click
+"Log in" under the profile dropdown; for an API key profile paste the key there and save.
+If the browser login never completes, run it in a terminal instead (macOS path shown):
+```bash
+CLAUDE_CONFIG_DIR="$HOME/Library/Application Support/com.csaba.claude-lite/profiles/<profile id>" claude auth login
+```
 
 ### 3. Build Errors
 
@@ -117,12 +115,12 @@ lsof -ti:1420 | xargs kill -9
 ### 6. No Messages Appearing
 
 **Possible Causes:**
-1. API key invalid or missing
+1. Profile not logged in, or its API key is invalid
 2. Network connectivity issues
 3. Check browser console (Cmd+Option+I on macOS)
 
 **Debug Steps:**
-1. Verify API key is set correctly
+1. Check the login or key status under the profile dropdown
 2. Check network tab for failed requests
 3. Look at console for errors
 4. Check if streaming events are firing
@@ -170,9 +168,9 @@ rmdir /s %APPDATA%\claude-lite
 Dev mode logs appear in the terminal where you ran `pnpm tauri dev`.
 
 ### Debug Mode
-Add to your `.env`:
-```
-RUST_LOG=debug
+Set it when starting the app:
+```bash
+RUST_LOG=debug pnpm tauri dev
 ```
 
 ## Getting Help

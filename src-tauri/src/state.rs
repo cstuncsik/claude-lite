@@ -1,22 +1,66 @@
-use parking_lot::Mutex;
+use crate::db;
+use crate::engine;
+use crate::error::{AppError, Result};
 use sqlx::SqlitePool;
-use std::sync::Arc;
+use std::path::PathBuf;
+use std::sync::Mutex;
 
-#[derive(Clone)]
 pub struct AppState {
     pub db: SqlitePool,
-    pub api_key: Arc<Mutex<Option<String>>>,
+    /// Each profile's CLI config dir is `profiles_dir/<profile id>`.
+    pub profiles_dir: PathBuf,
+    /// Id of the profile the window is showing. Lists and new chats are scoped to it.
+    pub active: Mutex<String>,
+}
+
+/// Where an API key profile's key lives in the OS keychain.
+// ponytail: on Linux this needs a running Secret Service (GNOME Keyring, KWallet).
+pub fn api_key_entry(profile_id: &str) -> Result<keyring::Entry> {
+    Ok(keyring::Entry::new("com.csaba.claude-lite", profile_id)?)
 }
 
 impl AppState {
-    pub fn new(db: SqlitePool, api_key: Option<String>) -> Self {
-        Self {
-            db,
-            api_key: Arc::new(Mutex::new(api_key)),
-        }
+    pub fn active(&self) -> String {
+        self.active.lock().unwrap().clone()
     }
 
-    pub fn get_api_key(&self) -> Option<String> {
-        self.api_key.lock().clone()
+    /// What the engine needs to run as a stored profile. An API key profile without a key is
+    /// an error: it must never fall through to some other credential.
+    pub async fn engine_profile(&self, profile_id: &str) -> Result<engine::Profile> {
+        let profile = db::get_profile(&self.db, profile_id).await?;
+        let api_key = if profile.auth_kind == "api_key" {
+            match api_key_entry(profile_id)?.get_password() {
+                Ok(key) => Some(key),
+                Err(keyring::Error::NoEntry) => {
+                    return Err(AppError {
+                        message: format!("No API key set for profile \"{}\"", profile.name),
+                    })
+                }
+                Err(e) => return Err(e.into()),
+            }
+        } else {
+            None
+        };
+        Ok(engine::Profile {
+            config_dir: self.profiles_dir.join(profile_id),
+            api_key,
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Writes to the real OS keychain: `cargo test -- --ignored`.
+    #[test]
+    #[ignore]
+    fn api_key_round_trips_through_the_os_keychain() {
+        let entry = api_key_entry(&format!("test-{}", uuid::Uuid::new_v4())).unwrap();
+        assert!(matches!(entry.get_password(), Err(keyring::Error::NoEntry)));
+        entry.set_password("sk-test").unwrap();
+        assert_eq!(entry.get_password().unwrap(), "sk-test");
+        entry.delete_credential().unwrap();
+        assert!(matches!(entry.get_password(), Err(keyring::Error::NoEntry)));
     }
 }

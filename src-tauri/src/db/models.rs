@@ -2,6 +2,16 @@ use chrono::Utc;
 use serde::{Deserialize, Serialize};
 use sqlx::FromRow;
 
+/// A persona: its own account, CLI config dir, projects and chats.
+#[derive(Debug, Clone, Serialize, Deserialize, FromRow)]
+pub struct Profile {
+    pub id: String,
+    pub name: String,
+    /// "subscription" or "api_key" (enforced by the table's CHECK constraint).
+    pub auth_kind: String,
+    pub created_at: String,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, FromRow)]
 pub struct Project {
     pub id: String,
@@ -24,7 +34,7 @@ pub struct ProjectSettings {
 }
 
 fn default_model() -> String {
-    "claude-sonnet-4-5-20250929".to_string()
+    "sonnet".to_string()
 }
 
 fn default_max_tokens() -> u32 {
@@ -107,7 +117,7 @@ mod tests {
     #[test]
     fn project_settings_applies_all_defaults_from_empty_json() {
         let s: ProjectSettings = serde_json::from_str("{}").unwrap();
-        assert_eq!(s.model, "claude-sonnet-4-5-20250929");
+        assert_eq!(s.model, "sonnet");
         assert_eq!(s.max_tokens, 4096);
         assert_eq!(s.temperature, 1.0);
         assert!(s.system_prompt.is_none());
@@ -125,7 +135,7 @@ mod tests {
     #[test]
     fn project_settings_default_impl_matches_expected() {
         let s = ProjectSettings::default();
-        assert_eq!(s.model, "claude-sonnet-4-5-20250929");
+        assert_eq!(s.model, "sonnet");
         assert_eq!(s.max_tokens, 4096);
         assert_eq!(s.temperature, 1.0);
         assert!(s.system_prompt.is_none());

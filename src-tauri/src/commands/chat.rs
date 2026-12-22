@@ -1,16 +1,22 @@
-use crate::commands::anthropic::{self, stream_chat_completion};
 use crate::db;
 use crate::db::models::{Chat, Message, ProjectSettings};
-use crate::error::{AppError, Result};
+use crate::engine::{self, build_content, MessageContent, Session};
+use crate::error::Result;
 use crate::state::AppState;
-use tauri::{AppHandle, State};
+use tauri::{AppHandle, Emitter, State};
+
+#[derive(Clone, serde::Serialize)]
+struct StreamChunk<'a> {
+    delta: &'a str,
+    done: bool,
+}
 
 #[tauri::command]
 pub async fn list_chats(
     state: State<'_, AppState>,
     project_id: Option<String>,
 ) -> Result<Vec<Chat>> {
-    let chats = db::list_chats(&state.db, project_id).await?;
+    let chats = db::list_chats(&state.db, &state.active(), project_id).await?;
     Ok(chats)
 }
 
@@ -19,7 +25,7 @@ pub async fn create_chat(
     state: State<'_, AppState>,
     project_id: Option<String>,
 ) -> Result<Chat> {
-    let chat = db::create_chat(&state.db, project_id).await?;
+    let chat = db::create_chat(&state.db, &state.active(), project_id).await?;
     Ok(chat)
 }
 
@@ -76,11 +82,10 @@ pub async fn send_message(
     extended_thinking: Option<bool>,
     documents: Option<Vec<MessageDocument>>,
 ) -> Result<Message> {
-    // Get API key
-    let api_key = state.get_api_key().ok_or_else(|| AppError {
-        message: "API key not configured. Please set ANTHROPIC_API_KEY environment variable."
-            .to_string(),
-    })?;
+    // A chat runs as the profile that owns it, whichever profile is on screen.
+    let profile = state
+        .engine_profile(&db::chat_profile_id(&state.db, &chat_id).await?)
+        .await?;
 
     // Get settings
     let mut settings = if let Some(pid) = &project_id {
@@ -95,11 +100,6 @@ pub async fn send_message(
         settings.model = m;
     }
 
-    // Increase max_tokens if extended thinking is enabled
-    if extended_thinking.unwrap_or(false) && settings.max_tokens < 12000 {
-        settings.max_tokens = 16000;
-    }
-
     // Save user message with images, documents and metadata
     let images_json = images.as_ref().map(|imgs| serde_json::to_string(imgs).ok()).flatten();
     let documents_json = documents.as_ref().map(|docs| serde_json::to_string(docs).ok()).flatten();
@@ -110,11 +110,45 @@ pub async fn send_message(
     user_message.extended_thinking = Some(if extended_thinking.unwrap_or(false) { 1 } else { 0 });
     db::create_message(&state.db, user_message.clone()).await?;
 
-    // Get message history
-    let messages = db::list_messages(&state.db, &chat_id).await?;
+    // The CLI keeps the history itself, in a session that shares the chat's id.
+    let first_turn = db::list_messages(&state.db, &chat_id).await?.len() == 1;
+    let mut session = if first_turn {
+        Session::New(chat_id.clone())
+    } else {
+        Session::Resume(chat_id.clone())
+    };
+    let content = build_content(
+        &user_message.content,
+        user_message.images.as_deref(),
+        user_message.documents.as_deref(),
+    );
 
     // Stream response from Claude
-    let assistant_content = stream_chat_completion(app, api_key, settings, messages.clone(), extended_thinking.unwrap_or(false)).await?;
+    let assistant_content = loop {
+        let result = engine::run(
+            &profile,
+            &session,
+            &settings.model,
+            settings.system_prompt.as_deref(),
+            &content,
+            |delta| {
+                let _ = app.emit("stream_chunk", StreamChunk { delta, done: false });
+            },
+        )
+        .await;
+        match result {
+            // A chat with messages but no CLI session: it predates the CLI engine, or its first
+            // turn never reached the CLI. Start its session now; Claude will not see the
+            // earlier messages. The text is the CLI's own (asserted in engine's real-CLI test).
+            Err(e) if matches!(session, Session::Resume(_))
+                && e.message.contains("No conversation found") =>
+            {
+                session = Session::New(chat_id.clone());
+            }
+            other => break other?,
+        }
+    };
+    let _ = app.emit("stream_chunk", StreamChunk { delta: "", done: true });
 
     // Save assistant message
     let assistant_message = Message::new_assistant(chat_id.clone(), assistant_content);
@@ -129,9 +163,20 @@ pub async fn generate_title(
     user_message: String,
     assistant_response: String,
 ) -> Result<String> {
-    let api_key = state.get_api_key().ok_or_else(|| AppError {
-        message: "API key not configured".to_string(),
-    })?;
-
-    anthropic::generate_chat_title(api_key, user_message, assistant_response).await
+    let prompt = format!(
+        "Based on this conversation, generate a concise 3-5 word title that captures the main topic. Return ONLY the title, no quotes or extra text.\n\nUser: {}\n\nAssistant: {}",
+        user_message,
+        assistant_response.chars().take(500).collect::<String>() // Limit assistant response length
+    );
+    let profile = state.engine_profile(&state.active()).await?;
+    let title = engine::run(
+        &profile,
+        &Session::Ephemeral,
+        "haiku",
+        None,
+        &MessageContent::Text(prompt),
+        |_| {},
+    )
+    .await?;
+    Ok(title.trim().to_string())
 }

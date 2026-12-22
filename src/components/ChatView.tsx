@@ -6,7 +6,7 @@ import MessageInput from "./MessageInput";
 import "highlight.js/styles/github-dark.css";
 
 export default function ChatView() {
-	const { currentChat, messages, streamingContent, isThinking, isSending } =
+	const { currentChat, messages, streamingContent, isThinking, isSending, error } =
 		useChatsStore();
 	const messagesEndRef = useRef<HTMLDivElement>(null);
 
@@ -421,6 +421,15 @@ export default function ChatView() {
 								)}
 							</div>
 						</div>
+					)}
+
+					{error && (
+						<p
+							role="alert"
+							className="mb-6 px-4 py-3 rounded-xl border border-red-400/40 bg-red-500/10 text-red-200 text-sm break-words"
+						>
+							{error}
+						</p>
 					)}
 
 					<div ref={messagesEndRef} />

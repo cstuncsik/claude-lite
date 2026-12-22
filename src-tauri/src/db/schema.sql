@@ -1,4 +1,13 @@
 -- Claude Lite Database Schema
+-- projects.profile_id and chats.profile_id are added by migrate() in db/mod.rs.
+
+CREATE TABLE IF NOT EXISTS profiles (
+  id TEXT PRIMARY KEY NOT NULL,
+  name TEXT NOT NULL UNIQUE,
+  auth_kind TEXT NOT NULL CHECK(auth_kind IN ('subscription', 'api_key')),
+  created_at TEXT NOT NULL,
+  last_used_at TEXT NOT NULL
+);
 
 CREATE TABLE IF NOT EXISTS projects (
   id TEXT PRIMARY KEY NOT NULL,

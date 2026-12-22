@@ -1,8 +1,15 @@
-use serde::Serialize;
+use serde::{Serialize, Serializer};
 
-#[derive(Debug, Serialize)]
+#[derive(Debug)]
 pub struct AppError {
     pub message: String,
+}
+
+// Reaches the frontend as a plain string, so `String(error)` there shows the message.
+impl Serialize for AppError {
+    fn serialize<S: Serializer>(&self, serializer: S) -> std::result::Result<S::Ok, S::Error> {
+        serializer.serialize_str(&self.message)
+    }
 }
 
 impl From<anyhow::Error> for AppError {
@@ -21,10 +28,18 @@ impl From<sqlx::Error> for AppError {
     }
 }
 
-impl From<reqwest::Error> for AppError {
-    fn from(err: reqwest::Error) -> Self {
+impl From<std::io::Error> for AppError {
+    fn from(err: std::io::Error) -> Self {
         Self {
-            message: format!("HTTP error: {}", err),
+            message: format!("IO error: {}", err),
+        }
+    }
+}
+
+impl From<keyring::Error> for AppError {
+    fn from(err: keyring::Error) -> Self {
+        Self {
+            message: format!("Keychain error: {}", err),
         }
     }
 }

@@ -8,7 +8,8 @@ A lightweight desktop client for Claude AI with local data persistence.
 
 ## Features
 
-- 💬 Chat with Claude using your own API key
+- 💬 Chat with Claude using a Claude subscription login or your own API key
+- 🎭 Separate profiles (personas), each with its own account
 - 📁 Organize chats into projects
 - 💾 Local SQLite storage for all data
 - 🌊 Real-time streaming responses
@@ -20,7 +21,8 @@ A lightweight desktop client for Claude AI with local data persistence.
 - [Rust](https://rustup.rs/) (latest stable)
 - [Node.js](https://nodejs.org/) (v18 or later)
 - [pnpm](https://pnpm.io/) (v9 or later)
-- [Anthropic API Key](https://console.anthropic.com/)
+- [Claude Code CLI](https://code.claude.com/docs) (`claude` on your PATH, or set `CLAUDE_BIN`): the app runs it as its chat engine
+- An [Anthropic API key](https://console.anthropic.com/) or a Claude subscription
 
 ## Setup
 
@@ -29,22 +31,25 @@ A lightweight desktop client for Claude AI with local data persistence.
    pnpm install
    ```
 
-2. **Configure API Key**
-
-   Copy `.env.example` to `.env` and add your Anthropic API key:
-   ```bash
-   cp .env.example .env
-   ```
-
-   Edit `.env`:
-   ```
-   ANTHROPIC_API_KEY=your_actual_api_key_here
-   ```
-
-3. **Run in development mode**
+2. **Run in development mode**
    ```bash
    pnpm tauri dev
    ```
+
+## Profiles
+
+A profile is a persona: its own account, projects and chats. Pick one from the dropdown at the
+top of the sidebar, or add one with the "+" next to it. Each profile signs in one of two ways:
+
+- **Claude subscription**: click "Log in" and finish in the browser. The login is stored by the
+  `claude` CLI, in that profile's own config directory.
+- **API key**: paste a key. It is stored in the OS keychain, never in the database or a file.
+
+The app starts with one profile, "Default" (subscription). Credentials exported in your shell,
+such as `ANTHROPIC_API_KEY`, are ignored: a profile only uses its own. Deleting a profile
+deletes its chats, its key or login, and its config directory.
+
+Subscription login is for your own use on your own machine.
 
 ## Troubleshooting
 
@@ -84,14 +89,16 @@ The built application will be in `src-tauri/target/release/bundle/`.
 
 - **Frontend**: React + TypeScript + Tailwind CSS + Zustand
 - **Backend**: Rust + Tauri + SQLite
-- **API**: Anthropic Claude API with streaming support
+- **Engine**: the `claude` CLI in headless streaming mode, one process per turn
 
 ## Data Storage
 
-All data is stored locally in SQLite:
-- **Location**: `~/.local/share/claude-lite/claude.db` (Linux)
-- **Location**: `~/Library/Application Support/claude-lite/claude.db` (macOS)
-- **Location**: `%APPDATA%\claude-lite\claude.db` (Windows)
+Chats are stored locally in SQLite, in `claude.db` under the app data directory:
+- **Linux**: `~/.local/share/com.csaba.claude-lite/`
+- **macOS**: `~/Library/Application Support/com.csaba.claude-lite/`
+- **Windows**: `%APPDATA%\com.csaba.claude-lite\`
+
+Each profile's CLI config directory (login, session history) is in `profiles/<id>` next to it.
 
 ## Project Structure
 
