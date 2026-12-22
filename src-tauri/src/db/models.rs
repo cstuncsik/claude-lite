@@ -69,7 +69,8 @@ pub struct Message {
     pub images: Option<String>,
     pub documents: Option<String>,
     pub model: Option<String>,
-    /// JSON list of `engine::Block`, set when the turn used tools. `content` is its text alone.
+    /// JSON list of `engine::Block`, set when the turn has a tool call or thinking.
+    /// `content` is its text alone.
     pub blocks: Option<String>,
     pub created_at: String,
 }

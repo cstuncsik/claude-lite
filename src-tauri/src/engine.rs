@@ -140,6 +140,7 @@ pub async fn logout(profile: &Profile) -> Result<()> {
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Event {
     Text { delta: String },
+    Thinking { delta: String },
     ToolUse { id: String, name: String, input: Value },
     ToolResult { id: String, content: String, is_error: bool },
     /// The CLI will not run this tool call until it gets an answer.
@@ -151,19 +152,25 @@ pub enum Event {
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum Block {
     Text { text: String },
+    Thinking { text: String },
     Tool { id: String, name: String, input: Value, result: Option<String>, is_error: bool },
 }
 
-/// The turn's text without its tool calls.
+/// The turn's text without its tool calls and thinking.
 pub fn text_of(blocks: &[Block]) -> String {
     let texts: Vec<&str> = blocks
         .iter()
         .filter_map(|block| match block {
             Block::Text { text } => Some(text.as_str()),
-            Block::Tool { .. } => None,
+            Block::Thinking { .. } | Block::Tool { .. } => None,
         })
         .collect();
     texts.join("\n\n")
+}
+
+/// True when the turn has more than text, so it is stored as blocks.
+pub fn has_more_than_text(blocks: &[Block]) -> bool {
+    blocks.iter().any(|block| !matches!(block, Block::Text { .. }))
 }
 
 /// Fold a streamed event into the turn. The UI does the same in `applyChunk` (src/store/chats.ts).
@@ -190,6 +197,10 @@ fn apply(blocks: &mut Vec<Block>, event: &Event) {
                 }
             }
         }
+        Event::Thinking { delta } => match blocks.last_mut() {
+            Some(Block::Thinking { text }) => text.push_str(delta),
+            _ => blocks.push(Block::Thinking { text: delta.clone() }),
+        },
         Event::Permission { .. } => {}
     }
 }
@@ -232,8 +243,12 @@ fn parse_line(line: &str) -> Option<Line> {
     let text = |value: &Value| value.as_str().map(str::to_string);
     match v["type"].as_str()? {
         "stream_event" if v["event"]["type"] == "content_block_delta" => {
-            let delta = text(&v["event"]["delta"]["text"])?;
-            Some(Line::Events(vec![Event::Text { delta }]))
+            let delta = &v["event"]["delta"];
+            if let Some(delta) = text(&delta["text"]) {
+                return Some(Line::Events(vec![Event::Text { delta }]));
+            }
+            let delta = text(&delta["thinking"]).filter(|thinking| !thinking.is_empty())?;
+            Some(Line::Events(vec![Event::Thinking { delta }]))
         }
         // Text already came as deltas. A tool call is taken whole, once its input is complete.
         "assistant" => Some(Line::Events(
@@ -315,7 +330,10 @@ fn turn_command(
         // Under -p the CLI starts the folder's `.mcp.json` servers and runs the hooks, env and
         // apiKeyHelper of its `.claude/settings.json` without asking. The chat's folder is not trusted.
         .arg("--strict-mcp-config")
-        .args(["--setting-sources", "user"]);
+        .args(["--setting-sources", "user"])
+        // Not in `--help`: it is what the Agent SDK's thinking option maps to. Without it the
+        // thinking deltas come empty.
+        .args(["--thinking-display", "summarized"]);
     if let Some(effort) = effort {
         cmd.args(["--effort", effort]);
     }
@@ -548,9 +566,21 @@ mod tests {
     }
 
     #[test]
+    fn parse_line_reads_thinking_deltas() {
+        let delta = |delta: &str, rest: &str| {
+            format!(r#"{{"type":"stream_event","event":{{"type":"content_block_delta","delta":{delta}}}{rest}}}"#)
+        };
+        let thinking = r#"{"type":"thinking_delta","thinking":"hm"}"#;
+        assert_eq!(events(&delta(thinking, "")), [Event::Thinking { delta: "hm".into() }]);
+        // Without `--thinking-display summarized` the deltas come empty.
+        let empty = r#"{"type":"thinking_delta","thinking":"","estimated_tokens":50}"#;
+        assert_eq!(parse_line(&delta(empty, "")), None);
+        assert_eq!(parse_line(&delta(r#"{"type":"signature_delta","signature":"abc"}"#, "")), None);
+        assert_eq!(parse_line(&delta(thinking, r#","parent_tool_use_id":"t1""#)), None);
+    }
+
+    #[test]
     fn parse_line_ignores_non_text_and_unknown_lines() {
-        let thinking = r#"{"type":"stream_event","event":{"type":"content_block_delta","delta":{"type":"thinking_delta","thinking":"hm"}}}"#;
-        assert_eq!(parse_line(thinking), None);
         assert_eq!(parse_line(r#"{"type":"system","subtype":"init"}"#), None);
         assert_eq!(parse_line("No conversation found"), None);
     }
@@ -657,7 +687,48 @@ mod tests {
     }
 
     #[test]
+    fn apply_keeps_thinking_in_order_and_out_of_the_text() {
+        let mut blocks = Vec::new();
+        for event in [
+            Event::Thinking { delta: "a".into() },
+            Event::Thinking { delta: "b".into() },
+            Event::Text { delta: "X".into() },
+            Event::ToolUse { id: "t1".into(), name: "Read".into(), input: json!({}) },
+            Event::Thinking { delta: "c".into() },
+            Event::Text { delta: "Y".into() },
+        ] {
+            apply(&mut blocks, &event);
+        }
+        assert_eq!(text_of(&blocks), "X\n\nY");
+        assert_eq!(
+            serde_json::to_value(&blocks).unwrap(),
+            json!([
+                { "type": "thinking", "text": "ab" },
+                { "type": "text", "text": "X" },
+                { "type": "tool", "id": "t1", "name": "Read", "input": {}, "result": null, "is_error": false },
+                { "type": "thinking", "text": "c" },
+                { "type": "text", "text": "Y" },
+            ])
+        );
+    }
+
+    #[test]
+    fn a_turn_is_stored_as_blocks_when_it_has_more_than_text() {
+        let text = || Block::Text { text: "hi".into() };
+        let thinking = Block::Thinking { text: "hm".into() };
+        let tool = Block::Tool { id: "t1".into(), name: "Read".into(), input: json!({}), result: None, is_error: false };
+        assert!(!has_more_than_text(&[text()]));
+        assert!(has_more_than_text(&[thinking, text()]));
+        assert!(has_more_than_text(&[text(), tool]));
+        assert!(!has_more_than_text(&[]));
+    }
+
+    #[test]
     fn events_reach_the_ui_tagged_by_kind() {
+        assert_eq!(
+            serde_json::to_value(Event::Thinking { delta: "hm".into() }).unwrap(),
+            json!({ "kind": "thinking", "delta": "hm" })
+        );
         let event = Event::ToolResult { id: "t1".into(), content: "ok".into(), is_error: false };
         assert_eq!(
             serde_json::to_value(event).unwrap(),
@@ -691,6 +762,7 @@ mod tests {
                 let args = args_of(&cmd);
                 assert!(args.contains(&"--strict-mcp-config".to_string()), "{args:?}");
                 assert!(pair(&args, "--setting-sources", "user"), "{args:?}");
+                assert!(pair(&args, "--thinking-display", "summarized"), "{args:?}");
                 assert_eq!(env_of(&cmd, "ENABLE_CLAUDEAI_MCP_SERVERS"), Some(Some("false".into())));
                 assert_eq!(env_of(&cmd, "CLAUDE_CODE_MCP_ALLOWLIST_ENV"), Some(Some("1".into())));
                 assert_eq!(env_of(&cmd, "CLAUDE_CODE_SUBPROCESS_ENV_SCRUB"), Some(None));
@@ -844,6 +916,47 @@ mod tests {
                 .unwrap_or_else(|| panic!("{mode}: no init line: {stdout}"));
             assert_eq!(init["permissionMode"], reported, "{mode}");
         }
+        std::fs::remove_dir_all(profile.config_dir).ok();
+    }
+
+    /// Real CLI and API: thinking is adaptive, so the puzzle gets up to three tries.
+    #[tokio::test]
+    #[ignore]
+    async fn real_cli_shows_thinking_text() {
+        let profile = real_profile();
+        let puzzle = say(
+            "Ann, Ben and Cy each own a different pet (cat, dog, fish) and live in a different \
+             house (red, green, blue). Cy lives in the blue house. Ben does not live in the red \
+             house. The dog lives in the green house. Ann does not own the cat. Who owns the fish? \
+             Work it out step by step before you answer.",
+        );
+        let mut thought = None;
+        for _ in 0..3 {
+            let mut streamed = String::new();
+            let blocks = run(&profile, &Session::Ephemeral, "haiku", Some("high"), None, &puzzle, None, |event| {
+                if let Event::Thinking { delta } = event {
+                    streamed.push_str(delta);
+                }
+            })
+            .await
+            .expect("the CLI runs a turn with the thinking flags");
+            if !streamed.is_empty() {
+                thought = Some((streamed, blocks));
+                break;
+            }
+        }
+        let (streamed, blocks) = thought.expect("no thinking text in three turns");
+        let stored: String = blocks
+            .iter()
+            .filter_map(|block| match block {
+                Block::Thinking { text } => Some(text.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(stored, streamed);
+        assert!(has_more_than_text(&blocks));
+        assert!(!text_of(&blocks).contains(&stored), "{blocks:?}");
+
         std::fs::remove_dir_all(profile.config_dir).ok();
     }
 

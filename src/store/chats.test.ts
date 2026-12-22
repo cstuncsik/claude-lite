@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import type { Chat, Message } from '../lib/types';
+import type { Block, Chat, Message, StreamChunk } from '../lib/types';
 
 vi.mock('../lib/tauri', () => ({
   listChats: vi.fn(),
@@ -14,7 +14,7 @@ vi.mock('../lib/tauri', () => ({
 }));
 
 import * as api from '../lib/tauri';
-import { useChatsStore } from './chats';
+import { applyChunk, useChatsStore } from './chats';
 
 const initialState = useChatsStore.getState();
 
@@ -30,6 +30,33 @@ const makeChat = (over: Partial<Chat> = {}): Chat => ({
 beforeEach(() => {
   vi.clearAllMocks();
   useChatsStore.setState(initialState, true);
+});
+
+describe('applyChunk', () => {
+  const fold = (chunks: StreamChunk[]) => chunks.reduce<Block[]>(applyChunk, []);
+
+  it('joins thinking deltas into one block', () => {
+    const blocks = fold([
+      { chat_id: 'c1', kind: 'thinking', delta: 'a' },
+      { chat_id: 'c1', kind: 'thinking', delta: 'b' },
+    ]);
+
+    expect(blocks).toEqual([{ type: 'thinking', text: 'ab' }]);
+  });
+
+  it('keeps thinking and text apart, in order', () => {
+    const blocks = fold([
+      { chat_id: 'c1', kind: 'thinking', delta: 'hm' },
+      { chat_id: 'c1', kind: 'text', delta: 'Hi' },
+      { chat_id: 'c1', kind: 'thinking', delta: 'more' },
+    ]);
+
+    expect(blocks).toEqual([
+      { type: 'thinking', text: 'hm' },
+      { type: 'text', text: 'Hi' },
+      { type: 'thinking', text: 'more' },
+    ]);
+  });
 });
 
 describe('useChatsStore', () => {

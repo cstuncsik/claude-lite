@@ -66,7 +66,7 @@ export interface Message {
   images?: MessageImage[];
   documents?: MessageDocument[];
   model?: string;
-  // JSON list of Block, set when the turn used tools.
+  // JSON list of Block, set when the turn has a tool call or thinking.
   blocks?: string | null;
   created_at: string;
 }
@@ -74,6 +74,7 @@ export interface Message {
 // One piece of an assistant turn, in order.
 export type Block =
   | { type: 'text'; text: string }
+  | { type: 'thinking'; text: string }
   | { type: 'tool'; id: string; name: string; input: unknown; result: string | null; is_error: boolean };
 
 // The CLI will not run this tool call until it is answered.
@@ -86,6 +87,7 @@ export interface PermissionRequest {
 
 export type StreamChunk = { chat_id: string } & (
   | { kind: 'text'; delta: string }
+  | { kind: 'thinking'; delta: string }
   | { kind: 'tool_use'; id: string; name: string; input: unknown }
   | { kind: 'tool_result'; id: string; content: string; is_error: boolean }
   | ({ kind: 'permission' } & PermissionRequest)

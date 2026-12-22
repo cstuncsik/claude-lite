@@ -1,4 +1,4 @@
-import { useEffect, useRef } from "react";
+import { memo, useEffect, useRef } from "react";
 import { useChatsStore } from "../store/chats";
 import ReactMarkdown, { type Components } from "react-markdown";
 import hljs from "highlight.js";
@@ -93,12 +93,25 @@ function ToolCall({ block }: { block: Extract<Block, { type: "tool" }> }) {
 	);
 }
 
+function Thinking({ text }: { text: string }) {
+	return (
+		<details className="my-2 rounded-lg border border-slate-700/60 bg-slate-900/60 text-sm">
+			<summary className="px-3 py-2 cursor-pointer text-slate-400">Thinking</summary>
+			<div className="px-3 py-2 border-t border-slate-700/60 text-slate-400 whitespace-pre-wrap break-words max-h-64 overflow-y-auto">
+				{text}
+			</div>
+		</details>
+	);
+}
+
 function Blocks({ blocks }: { blocks: Block[] }) {
 	return (
 		<>
 			{blocks.map((block, index) =>
 				block.type === "text" ? (
 					<Markdown key={index}>{block.text}</Markdown>
+				) : block.type === "thinking" ? (
+					<Thinking key={index} text={block.text} />
 				) : (
 					<ToolCall key={block.id} block={block} />
 				),
@@ -156,8 +169,9 @@ function storedBlocks(json?: string | null): Block[] | null {
 	}
 }
 
-/** A turn that used tools is stored as blocks. Every other message is its text. */
-function MessageBody({ message }: { message: Message }) {
+/** A turn with tool calls or thinking is stored as blocks. Every other message is its text. */
+// Memoized: every streamed delta re-renders the list, and stored blocks are parsed on render.
+const MessageBody = memo(function MessageBody({ message }: { message: Message }) {
 	const blocks = storedBlocks(message.blocks);
 	if (blocks) return <Blocks blocks={blocks} />;
 	return (
@@ -171,7 +185,7 @@ function MessageBody({ message }: { message: Message }) {
 			{message.content}
 		</Markdown>
 	);
-}
+});
 
 export default function ChatView() {
 	const {
@@ -399,7 +413,11 @@ export default function ChatView() {
 									<span className="text-xs font-semibold text-teal-400 uppercase tracking-wider">
 										Claude
 									</span>
-									<span className="text-xs text-teal-500">typing...</span>
+									<span className="text-xs text-teal-500">
+										{isSending && streamingBlocks[streamingBlocks.length - 1]?.type === "thinking"
+											? "thinking..."
+											: "typing..."}
+									</span>
 								</div>
 								<Blocks blocks={streamingBlocks} />
 								{permissions.map((request) => (

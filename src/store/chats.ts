@@ -35,6 +35,12 @@ export function applyChunk(blocks: Block[], chunk: StreamChunk): Block[] {
         ? [...blocks.slice(0, -1), { ...last, text: last.text + chunk.delta }]
         : [...blocks, { type: 'text', text: chunk.delta }];
     }
+    case 'thinking': {
+      const last = blocks[blocks.length - 1];
+      return last?.type === 'thinking'
+        ? [...blocks.slice(0, -1), { ...last, text: last.text + chunk.delta }]
+        : [...blocks, { type: 'thinking', text: chunk.delta }];
+    }
     case 'tool_use':
       return [...blocks, { type: 'tool', id: chunk.id, name: chunk.name, input: chunk.input, result: null, is_error: false }];
     case 'tool_result':

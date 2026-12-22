@@ -1,6 +1,6 @@
 use crate::db;
 use crate::db::models::{Chat, Message, ProjectSettings};
-use crate::engine::{self, build_content, Block, MessageContent, Session, Tools};
+use crate::engine::{self, build_content, MessageContent, Session, Tools};
 use crate::error::{AppError, Result};
 use crate::state::AppState;
 use std::path::PathBuf;
@@ -179,7 +179,7 @@ pub async fn send_message(
 
     // Save assistant message
     let mut assistant_message = Message::new_assistant(chat_id.clone(), engine::text_of(&blocks));
-    if blocks.iter().any(|block| matches!(block, Block::Tool { .. })) {
+    if engine::has_more_than_text(&blocks) {
         assistant_message.blocks = Some(serde_json::to_string(&blocks)?);
     }
     db::create_message(&state.db, assistant_message.clone()).await?;
