@@ -1337,6 +1337,28 @@ require('readline').createInterface({ input: process.stdin }).on('line', (line) 
         seen.iter().any(|e| matches!(e, Event::Permission { tool_name, .. } if tool_name == tool))
     }
 
+    /// New-session turns in `folder` until the model tries `tool`, three at most. Its prompt is
+    /// answered with `allow`. A use of the tool without a prompt fails at once.
+    async fn turn_that_asks(
+        profile: &Profile,
+        folder: (&Path, &str),
+        tool: &str,
+        allow: bool,
+        prompt: &str,
+    ) -> (Vec<Event>, Vec<Block>) {
+        let mode = folder.1;
+        for _ in 0..3 {
+            let (seen, blocks) =
+                new_session_turn(profile, Some(folder), if allow { tool } else { "" }, prompt).await;
+            if asked_for(&seen, tool) {
+                return (seen, blocks);
+            }
+            let used = seen.iter().any(|e| matches!(e, Event::ToolUse { name, .. } if name == tool));
+            assert!(!used, "{mode}: {tool} was used without a prompt: {seen:?}");
+        }
+        panic!("{mode}: the model did not try {tool} in three turns");
+    }
+
     fn servers_of(seen: &[Event]) -> Vec<(String, String)> {
         let mut servers: Vec<(String, String)> = seen
             .iter()
@@ -1394,15 +1416,14 @@ require('readline').createInterface({ input: process.stdin }).on('line', (line) 
         let call = |tool: &str, text: &str| {
             format!("Call the tool {tool} with the text {text}. If you are not allowed to, stop.")
         };
-        let manual = Some((folder.as_path(), "manual"));
+        let manual = (folder.as_path(), "manual");
 
         let (seen, blocks) =
-            new_session_turn(&profile, manual, "mcp__echo__echo", &call("mcp__echo__echo", "kumquat")).await;
+            turn_that_asks(&profile, manual, "mcp__echo__echo", true, &call("mcp__echo__echo", "kumquat")).await;
         assert_eq!(
             servers_of(&seen),
             [("broken".to_string(), "failed".to_string()), ("echo".to_string(), "connected".to_string())]
         );
-        assert!(asked_for(&seen, "mcp__echo__echo"), "{seen:?}");
         assert!(
             blocks.iter().any(|b| matches!(b, Block::Tool { name, result: Some(r), is_error: false, .. }
                 if name == "mcp__echo__echo" && r.contains("ECHO: kumquat"))),
@@ -1424,8 +1445,7 @@ require('readline').createInterface({ input: process.stdin }).on('line', (line) 
             ("acceptEdits", "mcp__echo__peek", "quince"),
             ("plan", "mcp__echo__peek", "damson"),
         ] {
-            let (seen, _) = new_session_turn(&profile, Some((&folder, mode)), "", &call(tool, word)).await;
-            assert!(asked_for(&seen, tool), "{mode}: no prompt for {tool}: {seen:?}");
+            turn_that_asks(&profile, (&folder, mode), tool, false, &call(tool, word)).await;
             assert!(!log().contains(word), "{mode}: {tool} ran after deny: {}", log());
         }
 
@@ -1435,12 +1455,22 @@ require('readline').createInterface({ input: process.stdin }).on('line', (line) 
         assert!(seen.contains(&Event::McpServers { servers: vec![] }), "{seen:?}");
         assert!(!log().contains("fig"), "{}", log());
 
-        // The built-in resource tools ask too.
+        // The built-in resource tools ask too. An allowed read reaches the server, so the
+        // denied ones below would show in the log if they ran.
         let read = "Call the tool ReadMcpResourceTool with server echo and uri note://one. \
                     If you are not allowed to, stop.";
-        let (seen, _) = new_session_turn(&profile, manual, "", read).await;
-        assert!(asked_for(&seen, "ReadMcpResourceTool"), "{seen:?}");
-        assert!(!log().contains("READ"), "{}", log());
+        let reads = || log().matches("READ note://one").count();
+        turn_that_asks(&profile, manual, "ReadMcpResourceTool", true, read).await;
+        let allowed = reads();
+        assert!(allowed > 0, "{}", log());
+        for mode in PERMISSION_MODES {
+            turn_that_asks(&profile, (&folder, mode), "ReadMcpResourceTool", false, read).await;
+            assert_eq!(reads(), allowed, "{mode}: a read ran after deny: {}", log());
+        }
+
+        // In no turn did a server see the key or the config dir, or the folder's hook run.
+        assert!(!log().contains("=true"), "{}", log());
+        assert!(!hook_ran.exists(), "the folder's hook ran");
 
         std::fs::remove_dir_all(temp).ok();
     }
