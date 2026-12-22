@@ -46,14 +46,16 @@ If you still see this error:
    cargo build --manifest-path src-tauri/Cargo.toml
    ```
 
-### 2. API Key Not Set
+### 2. Not Logged In
 
 **Symptoms:**
 ```
-Warning: ANTHROPIC_API_KEY not set in environment
+Not logged in · Please run /login
 ```
 
 **Solution:**
+The profile has no API key and no subscription login. Either log the profile in
+(see "Profiles" in the README), or give it an API key:
 1. Create a `.env` file in the project root:
    ```bash
    cp .env.example .env

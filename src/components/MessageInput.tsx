@@ -3,10 +3,10 @@ import { useChatsStore } from '../store/chats';
 import { useProjectsStore } from '../store/projects';
 
 const MODELS = [
-  { id: 'claude-sonnet-4-5-20250929', name: 'Sonnet 4.5' },
-  { id: 'claude-sonnet-4-20250514', name: 'Sonnet 4' },
-  { id: 'claude-opus-4-1-20250805', name: 'Opus 4.1' },
-  { id: 'claude-opus-4-20250514', name: 'Opus 4' },
+  // CLI aliases: each resolves to the newest model of its family.
+  { id: 'sonnet', name: 'Sonnet' },
+  { id: 'opus', name: 'Opus' },
+  { id: 'haiku', name: 'Haiku' },
 ];
 
 interface AttachedFile {

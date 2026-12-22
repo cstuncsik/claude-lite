@@ -1,9 +1,15 @@
-use crate::commands::anthropic::{self, stream_chat_completion};
 use crate::db;
 use crate::db::models::{Chat, Message, ProjectSettings};
-use crate::error::{AppError, Result};
+use crate::engine::{self, build_content, MessageContent, Session};
+use crate::error::Result;
 use crate::state::AppState;
-use tauri::{AppHandle, State};
+use tauri::{AppHandle, Emitter, State};
+
+#[derive(Clone, serde::Serialize)]
+struct StreamChunk<'a> {
+    delta: &'a str,
+    done: bool,
+}
 
 #[tauri::command]
 pub async fn list_chats(
@@ -76,12 +82,6 @@ pub async fn send_message(
     extended_thinking: Option<bool>,
     documents: Option<Vec<MessageDocument>>,
 ) -> Result<Message> {
-    // Get API key
-    let api_key = state.get_api_key().ok_or_else(|| AppError {
-        message: "API key not configured. Please set ANTHROPIC_API_KEY environment variable."
-            .to_string(),
-    })?;
-
     // Get settings
     let mut settings = if let Some(pid) = &project_id {
         let project = db::get_project(&state.db, pid).await?;
@@ -95,11 +95,6 @@ pub async fn send_message(
         settings.model = m;
     }
 
-    // Increase max_tokens if extended thinking is enabled
-    if extended_thinking.unwrap_or(false) && settings.max_tokens < 12000 {
-        settings.max_tokens = 16000;
-    }
-
     // Save user message with images, documents and metadata
     let images_json = images.as_ref().map(|imgs| serde_json::to_string(imgs).ok()).flatten();
     let documents_json = documents.as_ref().map(|docs| serde_json::to_string(docs).ok()).flatten();
@@ -110,11 +105,34 @@ pub async fn send_message(
     user_message.extended_thinking = Some(if extended_thinking.unwrap_or(false) { 1 } else { 0 });
     db::create_message(&state.db, user_message.clone()).await?;
 
-    // Get message history
-    let messages = db::list_messages(&state.db, &chat_id).await?;
+    // The CLI keeps the history itself, in a session that shares the chat's id.
+    // ponytail: a chat with history but no CLI session (made by the old engine, or under
+    // another profile) fails to resume. Phase 1 ties chats to profiles.
+    let first_turn = db::list_messages(&state.db, &chat_id).await?.len() == 1;
+    let session = if first_turn {
+        Session::New(chat_id.clone())
+    } else {
+        Session::Resume(chat_id.clone())
+    };
+    let content = build_content(
+        &user_message.content,
+        user_message.images.as_deref(),
+        user_message.documents.as_deref(),
+    );
 
     // Stream response from Claude
-    let assistant_content = stream_chat_completion(app, api_key, settings, messages.clone(), extended_thinking.unwrap_or(false)).await?;
+    let assistant_content = engine::run(
+        &state.profile,
+        session,
+        &settings.model,
+        settings.system_prompt.as_deref(),
+        &content,
+        |delta| {
+            let _ = app.emit("stream_chunk", StreamChunk { delta, done: false });
+        },
+    )
+    .await?;
+    let _ = app.emit("stream_chunk", StreamChunk { delta: "", done: true });
 
     // Save assistant message
     let assistant_message = Message::new_assistant(chat_id.clone(), assistant_content);
@@ -129,9 +147,19 @@ pub async fn generate_title(
     user_message: String,
     assistant_response: String,
 ) -> Result<String> {
-    let api_key = state.get_api_key().ok_or_else(|| AppError {
-        message: "API key not configured".to_string(),
-    })?;
-
-    anthropic::generate_chat_title(api_key, user_message, assistant_response).await
+    let prompt = format!(
+        "Based on this conversation, generate a concise 3-5 word title that captures the main topic. Return ONLY the title, no quotes or extra text.\n\nUser: {}\n\nAssistant: {}",
+        user_message,
+        assistant_response.chars().take(500).collect::<String>() // Limit assistant response length
+    );
+    let title = engine::run(
+        &state.profile,
+        Session::Ephemeral,
+        "haiku",
+        None,
+        &MessageContent::Text(prompt),
+        |_| {},
+    )
+    .await?;
+    Ok(title.trim().to_string())
 }

@@ -1,5 +1,6 @@
 mod commands;
 mod db;
+mod engine;
 mod error;
 mod state;
 
@@ -15,17 +16,25 @@ pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_opener::init())
         .setup(|app| {
-            // Get API key from environment
-            let api_key = env::var("ANTHROPIC_API_KEY").ok();
-
-            if api_key.is_none() {
-                eprintln!("Warning: ANTHROPIC_API_KEY not set in environment");
-            }
-
             // Initialize database
             let app_handle = app.handle().clone();
             let app_dir = app.path().app_data_dir().expect("Failed to get app data directory");
             let db_path = app_dir.join("claude.db");
+
+            // ponytail: one profile per launch, picked by env vars. Phase 1 replaces this
+            // with a profiles table and a switcher in the UI.
+            let name = env::var("CLAUDE_LITE_PROFILE").unwrap_or_else(|_| "default".to_string());
+            let subscription = env::var("CLAUDE_LITE_AUTH").is_ok_and(|v| v == "subscription");
+            let profile = engine::Profile {
+                config_dir: app_dir.join("profiles").join(&name),
+                api_key: env::var("ANTHROPIC_API_KEY").ok().filter(|_| !subscription),
+            };
+            println!(
+                "Profile {:?} ({}), config dir {:?}",
+                name,
+                if profile.api_key.is_some() { "API key" } else { "subscription login" },
+                profile.config_dir
+            );
 
             println!("App data directory: {:?}", app_dir);
             println!("Database path: {:?}", db_path);
@@ -34,7 +43,7 @@ pub fn run() {
             tauri::async_runtime::block_on(async move {
                 let pool = db::init_db(db_path.clone()).await
                     .unwrap_or_else(|e| panic!("Failed to initialize database at {:?}: {}", db_path, e));
-                let state = AppState::new(pool, api_key);
+                let state = AppState { db: pool, profile };
                 app_handle.manage(state);
             });
 

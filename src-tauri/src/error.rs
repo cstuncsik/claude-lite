@@ -21,10 +21,10 @@ impl From<sqlx::Error> for AppError {
     }
 }
 
-impl From<reqwest::Error> for AppError {
-    fn from(err: reqwest::Error) -> Self {
+impl From<std::io::Error> for AppError {
+    fn from(err: std::io::Error) -> Self {
         Self {
-            message: format!("HTTP error: {}", err),
+            message: format!("IO error: {}", err),
         }
     }
 }

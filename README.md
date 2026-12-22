@@ -8,7 +8,8 @@ A lightweight desktop client for Claude AI with local data persistence.
 
 ## Features
 
-- 💬 Chat with Claude using your own API key
+- 💬 Chat with Claude using a Claude subscription login or your own API key
+- 🎭 Separate profiles (personas), each with its own account
 - 📁 Organize chats into projects
 - 💾 Local SQLite storage for all data
 - 🌊 Real-time streaming responses
@@ -20,7 +21,8 @@ A lightweight desktop client for Claude AI with local data persistence.
 - [Rust](https://rustup.rs/) (latest stable)
 - [Node.js](https://nodejs.org/) (v18 or later)
 - [pnpm](https://pnpm.io/) (v9 or later)
-- [Anthropic API Key](https://console.anthropic.com/)
+- [Claude Code CLI](https://code.claude.com/docs) (`claude` on your PATH, or set `CLAUDE_BIN`): the app runs it as its chat engine
+- An [Anthropic API key](https://console.anthropic.com/) or a Claude subscription
 
 ## Setup
 
@@ -45,6 +47,32 @@ A lightweight desktop client for Claude AI with local data persistence.
    ```bash
    pnpm tauri dev
    ```
+
+## Profiles
+
+Each profile has its own CLI config directory (login, sessions, settings) under the app data
+directory, in `profiles/<name>`. For now a profile is picked per launch with environment variables:
+
+| Variable | Meaning |
+| --- | --- |
+| `CLAUDE_LITE_PROFILE` | Profile name, default `default` |
+| `CLAUDE_LITE_AUTH=subscription` | Ignore `ANTHROPIC_API_KEY` and use the profile's subscription login |
+
+Without `ANTHROPIC_API_KEY` the profile uses its subscription login too. Log a profile in once
+(macOS path shown):
+
+```bash
+CLAUDE_CONFIG_DIR="$HOME/Library/Application Support/com.csaba.claude-lite/profiles/private" claude auth login
+```
+
+Then start it:
+
+```bash
+CLAUDE_LITE_PROFILE=private CLAUDE_LITE_AUTH=subscription pnpm tauri dev
+```
+
+Subscription login is for your own use on your own machine. All profiles still share one chat
+database, and a chat only continues under the profile that started it.
 
 ## Troubleshooting
 
@@ -84,7 +112,7 @@ The built application will be in `src-tauri/target/release/bundle/`.
 
 - **Frontend**: React + TypeScript + Tailwind CSS + Zustand
 - **Backend**: Rust + Tauri + SQLite
-- **API**: Anthropic Claude API with streaming support
+- **Engine**: the `claude` CLI in headless streaming mode, one process per turn
 
 ## Data Storage
 
