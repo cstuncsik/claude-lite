@@ -1,3 +1,20 @@
+export type AuthKind = 'subscription' | 'api_key';
+
+export interface Profile {
+  id: string;
+  name: string;
+  auth_kind: AuthKind;
+  created_at: string;
+}
+
+// The claude CLI's `auth status --json`; only the fields the UI reads.
+export interface AuthStatus {
+  loggedIn: boolean;
+  authMethod?: string;
+  email?: string;
+  subscriptionType?: string;
+}
+
 export interface Project {
   id: string;
   name: string;

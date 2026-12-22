@@ -5,14 +5,11 @@ mod error;
 mod state;
 
 use state::AppState;
-use std::env;
+use std::sync::Mutex;
 use tauri::Manager;
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-    // Load environment variables
-    dotenvy::dotenv().ok();
-
     tauri::Builder::default()
         .plugin(tauri_plugin_opener::init())
         .setup(|app| {
@@ -21,21 +18,6 @@ pub fn run() {
             let app_dir = app.path().app_data_dir().expect("Failed to get app data directory");
             let db_path = app_dir.join("claude.db");
 
-            // ponytail: one profile per launch, picked by env vars. Phase 1 replaces this
-            // with a profiles table and a switcher in the UI.
-            let name = env::var("CLAUDE_LITE_PROFILE").unwrap_or_else(|_| "default".to_string());
-            let subscription = env::var("CLAUDE_LITE_AUTH").is_ok_and(|v| v == "subscription");
-            let profile = engine::Profile {
-                config_dir: app_dir.join("profiles").join(&name),
-                api_key: env::var("ANTHROPIC_API_KEY").ok().filter(|_| !subscription),
-            };
-            println!(
-                "Profile {:?} ({}), config dir {:?}",
-                name,
-                if profile.api_key.is_some() { "API key" } else { "subscription login" },
-                profile.config_dir
-            );
-
             println!("App data directory: {:?}", app_dir);
             println!("Database path: {:?}", db_path);
 
@@ -43,13 +25,27 @@ pub fn run() {
             tauri::async_runtime::block_on(async move {
                 let pool = db::init_db(db_path.clone()).await
                     .unwrap_or_else(|e| panic!("Failed to initialize database at {:?}: {}", db_path, e));
-                let state = AppState { db: pool, profile };
-                app_handle.manage(state);
+                let active = db::last_used_profile_id(&pool)
+                    .await
+                    .expect("init_db leaves at least one profile");
+                app_handle.manage(AppState {
+                    db: pool,
+                    profiles_dir: app_dir.join("profiles"),
+                    active: Mutex::new(active),
+                });
             });
 
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
+            commands::list_profiles,
+            commands::active_profile,
+            commands::create_profile,
+            commands::select_profile,
+            commands::set_profile_api_key,
+            commands::delete_profile,
+            commands::profile_status,
+            commands::login_profile,
             commands::list_projects,
             commands::create_project,
             commands::get_project,

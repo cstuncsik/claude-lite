@@ -2,6 +2,16 @@ use chrono::Utc;
 use serde::{Deserialize, Serialize};
 use sqlx::FromRow;
 
+/// A persona: its own account, CLI config dir, projects and chats.
+#[derive(Debug, Clone, Serialize, Deserialize, FromRow)]
+pub struct Profile {
+    pub id: String,
+    pub name: String,
+    /// "subscription" or "api_key" (enforced by the table's CHECK constraint).
+    pub auth_kind: String,
+    pub created_at: String,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, FromRow)]
 pub struct Project {
     pub id: String,

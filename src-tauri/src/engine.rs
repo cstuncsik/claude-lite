@@ -5,6 +5,7 @@ use crate::error::{AppError, Result};
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 use std::process::Stdio;
+use std::time::Duration;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::process::Command;
 
@@ -45,7 +46,8 @@ fn claude_bin() -> PathBuf {
         .unwrap_or_else(|| "claude".into())
 }
 
-fn command(profile: &Profile) -> Command {
+fn command(profile: &Profile) -> Result<Command> {
+    std::fs::create_dir_all(&profile.config_dir)?;
     let mut cmd = Command::new(claude_bin());
     for var in AUTH_ENV {
         cmd.env_remove(var);
@@ -56,7 +58,60 @@ fn command(profile: &Profile) -> Command {
     if let Some(key) = &profile.api_key {
         cmd.env("ANTHROPIC_API_KEY", key);
     }
-    cmd
+    Ok(cmd)
+}
+
+fn start_error(e: std::io::Error) -> AppError {
+    AppError {
+        message: format!("Could not start the claude CLI: {e}"),
+    }
+}
+
+/// The CLI's `auth status --json` for the profile. It exits 1 when logged out, with the JSON.
+pub async fn auth_status(profile: &Profile) -> Result<serde_json::Value> {
+    let output = command(profile)?
+        .args(["auth", "status", "--json"])
+        .stdin(Stdio::null())
+        .output()
+        .await
+        .map_err(start_error)?;
+    Ok(serde_json::from_slice(&output.stdout)?)
+}
+
+/// Subscription login in the browser. Resolves once the CLI has stored the login.
+// ponytail: no terminal, so if the browser cannot reach the CLI's local callback and the CLI
+// asks for a pasted code, this waits out the timeout. Add a pty if that ever happens.
+pub async fn login(profile: &Profile) -> Result<()> {
+    let child = command(profile)?
+        .args(["auth", "login", "--claudeai"])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true)
+        .spawn()
+        .map_err(start_error)?;
+    let output = tokio::time::timeout(Duration::from_secs(300), child.wait_with_output())
+        .await
+        .map_err(|_| AppError {
+            message: "Login timed out after 5 minutes".to_string(),
+        })??;
+    if output.status.success() {
+        Ok(())
+    } else {
+        Err(AppError {
+            message: format!("Login failed: {}", String::from_utf8_lossy(&output.stderr).trim()),
+        })
+    }
+}
+
+pub async fn logout(profile: &Profile) -> Result<()> {
+    command(profile)?
+        .args(["auth", "logout"])
+        .stdin(Stdio::null())
+        .output()
+        .await
+        .map_err(start_error)?;
+    Ok(())
 }
 
 #[derive(Debug, PartialEq)]
@@ -90,19 +145,17 @@ fn parse_line(line: &str) -> Option<Event> {
 // ponytail: text only. Tool use, thinking and permission prompts are Phase 3, hence `--tools ""`.
 pub async fn run(
     profile: &Profile,
-    session: Session,
+    session: &Session,
     model: &str,
     system_prompt: Option<&str>,
     content: &MessageContent,
     mut on_delta: impl FnMut(&str),
 ) -> Result<String> {
-    std::fs::create_dir_all(&profile.config_dir)?;
-
-    let mut cmd = command(profile);
+    let mut cmd = command(profile)?;
     cmd.args(["-p", "--input-format", "stream-json", "--output-format", "stream-json"])
         .args(["--verbose", "--include-partial-messages", "--tools", ""])
         .args(["--model", model]);
-    match &session {
+    match session {
         Session::New(id) => cmd.args(["--session-id", id]),
         Session::Resume(id) => cmd.args(["--resume", id]),
         Session::Ephemeral => cmd.arg("--no-session-persistence"),
@@ -117,9 +170,7 @@ pub async fn run(
         .stderr(Stdio::piped())
         .kill_on_drop(true)
         .spawn()
-        .map_err(|e| AppError {
-            message: format!("Could not start the claude CLI: {e}"),
-        })?;
+        .map_err(start_error)?;
 
     let input = serde_json::json!({
         "type": "user",
@@ -233,23 +284,26 @@ mod tests {
     #[test]
     fn subscription_profile_strips_every_inherited_credential() {
         let profile = Profile {
-            config_dir: "/tmp/p".into(),
+            config_dir: std::env::temp_dir().join("claude-lite-test-env"),
             api_key: None,
         };
-        let cmd = command(&profile);
+        let cmd = command(&profile).unwrap();
         for var in AUTH_ENV {
             assert_eq!(env_of(&cmd, var), Some(None), "{var} must be removed");
         }
-        assert_eq!(env_of(&cmd, "CLAUDE_CONFIG_DIR"), Some(Some("/tmp/p".into())));
+        assert_eq!(
+            env_of(&cmd, "CLAUDE_CONFIG_DIR"),
+            Some(Some(profile.config_dir.to_string_lossy().into_owned()))
+        );
     }
 
     #[test]
     fn api_key_profile_sets_only_its_own_key() {
         let profile = Profile {
-            config_dir: "/tmp/p".into(),
+            config_dir: std::env::temp_dir().join("claude-lite-test-env"),
             api_key: Some("sk-test".into()),
         };
-        let cmd = command(&profile);
+        let cmd = command(&profile).unwrap();
         assert_eq!(env_of(&cmd, "ANTHROPIC_API_KEY"), Some(Some("sk-test".into())));
         assert_eq!(env_of(&cmd, "ANTHROPIC_AUTH_TOKEN"), Some(None));
         assert_eq!(env_of(&cmd, "CLAUDE_CODE_OAUTH_TOKEN"), Some(None));
@@ -300,7 +354,7 @@ mod tests {
         let mut streamed = String::new();
         let first = run(
             &profile,
-            Session::New(id.clone()),
+            &Session::New(id.clone()),
             "haiku",
             None,
             &say("Remember the word kumquat. Reply with OK."),
@@ -313,7 +367,7 @@ mod tests {
 
         let second = run(
             &profile,
-            Session::Resume(id),
+            &Session::Resume(id),
             "haiku",
             None,
             &say("Which word did I ask you to remember?"),
@@ -325,7 +379,7 @@ mod tests {
 
         let pong = run(
             &profile,
-            Session::Ephemeral,
+            &Session::Ephemeral,
             "haiku",
             Some("Reply with the single word PONG and nothing else."),
             &say("hi"),
@@ -337,7 +391,7 @@ mod tests {
 
         let missing = run(
             &profile,
-            Session::Resume(uuid::Uuid::new_v4().to_string()),
+            &Session::Resume(uuid::Uuid::new_v4().to_string()),
             "haiku",
             None,
             &say("hi"),

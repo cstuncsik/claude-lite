@@ -16,7 +16,7 @@ pub async fn list_chats(
     state: State<'_, AppState>,
     project_id: Option<String>,
 ) -> Result<Vec<Chat>> {
-    let chats = db::list_chats(&state.db, project_id).await?;
+    let chats = db::list_chats(&state.db, &state.active(), project_id).await?;
     Ok(chats)
 }
 
@@ -25,7 +25,7 @@ pub async fn create_chat(
     state: State<'_, AppState>,
     project_id: Option<String>,
 ) -> Result<Chat> {
-    let chat = db::create_chat(&state.db, project_id).await?;
+    let chat = db::create_chat(&state.db, &state.active(), project_id).await?;
     Ok(chat)
 }
 
@@ -82,6 +82,11 @@ pub async fn send_message(
     extended_thinking: Option<bool>,
     documents: Option<Vec<MessageDocument>>,
 ) -> Result<Message> {
+    // A chat runs as the profile that owns it, whichever profile is on screen.
+    let profile = state
+        .engine_profile(&db::chat_profile_id(&state.db, &chat_id).await?)
+        .await?;
+
     // Get settings
     let mut settings = if let Some(pid) = &project_id {
         let project = db::get_project(&state.db, pid).await?;
@@ -106,10 +111,8 @@ pub async fn send_message(
     db::create_message(&state.db, user_message.clone()).await?;
 
     // The CLI keeps the history itself, in a session that shares the chat's id.
-    // ponytail: a chat with history but no CLI session (made by the old engine, or under
-    // another profile) fails to resume. Phase 1 ties chats to profiles.
     let first_turn = db::list_messages(&state.db, &chat_id).await?.len() == 1;
-    let session = if first_turn {
+    let mut session = if first_turn {
         Session::New(chat_id.clone())
     } else {
         Session::Resume(chat_id.clone())
@@ -121,17 +124,30 @@ pub async fn send_message(
     );
 
     // Stream response from Claude
-    let assistant_content = engine::run(
-        &state.profile,
-        session,
-        &settings.model,
-        settings.system_prompt.as_deref(),
-        &content,
-        |delta| {
-            let _ = app.emit("stream_chunk", StreamChunk { delta, done: false });
-        },
-    )
-    .await?;
+    let assistant_content = loop {
+        let result = engine::run(
+            &profile,
+            &session,
+            &settings.model,
+            settings.system_prompt.as_deref(),
+            &content,
+            |delta| {
+                let _ = app.emit("stream_chunk", StreamChunk { delta, done: false });
+            },
+        )
+        .await;
+        match result {
+            // A chat with messages but no CLI session: it predates the CLI engine, or its first
+            // turn never reached the CLI. Start its session now; Claude will not see the
+            // earlier messages. The text is the CLI's own (asserted in engine's real-CLI test).
+            Err(e) if matches!(session, Session::Resume(_))
+                && e.message.contains("No conversation found") =>
+            {
+                session = Session::New(chat_id.clone());
+            }
+            other => break other?,
+        }
+    };
     let _ = app.emit("stream_chunk", StreamChunk { delta: "", done: true });
 
     // Save assistant message
@@ -152,9 +168,10 @@ pub async fn generate_title(
         user_message,
         assistant_response.chars().take(500).collect::<String>() // Limit assistant response length
     );
+    let profile = state.engine_profile(&state.active()).await?;
     let title = engine::run(
-        &state.profile,
-        Session::Ephemeral,
+        &profile,
+        &Session::Ephemeral,
         "haiku",
         None,
         &MessageContent::Text(prompt),

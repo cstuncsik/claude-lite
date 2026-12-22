@@ -1,6 +1,18 @@
 import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
-import type { Chat, Message, MessageImage, MessageDocument, Project, ProjectSettings, StreamChunk } from './types';
+import type { AuthKind, AuthStatus, Chat, Message, MessageImage, MessageDocument, Profile, Project, ProjectSettings, StreamChunk } from './types';
+
+// Profiles
+export const listProfiles = () => invoke<Profile[]>('list_profiles');
+export const activeProfile = () => invoke<string>('active_profile');
+export const createProfile = (name: string, authKind: AuthKind, apiKey?: string) =>
+  invoke<Profile>('create_profile', { name, authKind, apiKey: apiKey || null });
+export const selectProfile = (profileId: string) => invoke('select_profile', { profileId });
+export const setProfileApiKey = (profileId: string, apiKey: string) =>
+  invoke('set_profile_api_key', { profileId, apiKey });
+export const deleteProfile = (profileId: string) => invoke('delete_profile', { profileId });
+export const profileStatus = (profileId: string) => invoke<AuthStatus>('profile_status', { profileId });
+export const loginProfile = (profileId: string) => invoke<AuthStatus>('login_profile', { profileId });
 
 // Projects
 export const listProjects = () => invoke<Project[]>('list_projects');

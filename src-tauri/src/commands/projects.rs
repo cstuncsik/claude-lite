@@ -6,13 +6,13 @@ use tauri::State;
 
 #[tauri::command]
 pub async fn list_projects(state: State<'_, AppState>) -> Result<Vec<Project>> {
-    let projects = db::list_projects(&state.db).await?;
+    let projects = db::list_projects(&state.db, &state.active()).await?;
     Ok(projects)
 }
 
 #[tauri::command]
 pub async fn create_project(state: State<'_, AppState>, name: String) -> Result<Project> {
-    let project = db::create_project(&state.db, name).await?;
+    let project = db::create_project(&state.db, &state.active(), name).await?;
     Ok(project)
 }
 

@@ -31,48 +31,25 @@ A lightweight desktop client for Claude AI with local data persistence.
    pnpm install
    ```
 
-2. **Configure API Key**
-
-   Copy `.env.example` to `.env` and add your Anthropic API key:
-   ```bash
-   cp .env.example .env
-   ```
-
-   Edit `.env`:
-   ```
-   ANTHROPIC_API_KEY=your_actual_api_key_here
-   ```
-
-3. **Run in development mode**
+2. **Run in development mode**
    ```bash
    pnpm tauri dev
    ```
 
 ## Profiles
 
-Each profile has its own CLI config directory (login, sessions, settings) under the app data
-directory, in `profiles/<name>`. For now a profile is picked per launch with environment variables:
+A profile is a persona: its own account, projects and chats. Pick one from the dropdown at the
+top of the sidebar, or add one with the "+" next to it. Each profile signs in one of two ways:
 
-| Variable | Meaning |
-| --- | --- |
-| `CLAUDE_LITE_PROFILE` | Profile name, default `default` |
-| `CLAUDE_LITE_AUTH=subscription` | Ignore `ANTHROPIC_API_KEY` and use the profile's subscription login |
+- **Claude subscription**: click "Log in" and finish in the browser. The login is stored by the
+  `claude` CLI, in that profile's own config directory.
+- **API key**: paste a key. It is stored in the OS keychain, never in the database or a file.
 
-Without `ANTHROPIC_API_KEY` the profile uses its subscription login too. Log a profile in once
-(macOS path shown):
+The app starts with one profile, "Default" (subscription). Credentials exported in your shell,
+such as `ANTHROPIC_API_KEY`, are ignored: a profile only uses its own. Deleting a profile
+deletes its chats, its key or login, and its config directory.
 
-```bash
-CLAUDE_CONFIG_DIR="$HOME/Library/Application Support/com.csaba.claude-lite/profiles/private" claude auth login
-```
-
-Then start it:
-
-```bash
-CLAUDE_LITE_PROFILE=private CLAUDE_LITE_AUTH=subscription pnpm tauri dev
-```
-
-Subscription login is for your own use on your own machine. All profiles still share one chat
-database, and a chat only continues under the profile that started it.
+Subscription login is for your own use on your own machine.
 
 ## Troubleshooting
 
@@ -116,10 +93,12 @@ The built application will be in `src-tauri/target/release/bundle/`.
 
 ## Data Storage
 
-All data is stored locally in SQLite:
-- **Location**: `~/.local/share/claude-lite/claude.db` (Linux)
-- **Location**: `~/Library/Application Support/claude-lite/claude.db` (macOS)
-- **Location**: `%APPDATA%\claude-lite\claude.db` (Windows)
+Chats are stored locally in SQLite, in `claude.db` under the app data directory:
+- **Linux**: `~/.local/share/com.csaba.claude-lite/`
+- **macOS**: `~/Library/Application Support/com.csaba.claude-lite/`
+- **Windows**: `%APPDATA%\com.csaba.claude-lite\`
+
+Each profile's CLI config directory (login, session history) is in `profiles/<id>` next to it.
 
 ## Project Structure
 

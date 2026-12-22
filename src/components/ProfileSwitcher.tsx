@@ -1,0 +1,175 @@
+import { useEffect, useState } from 'react';
+import { useProfilesStore } from '../store/profiles';
+import type { AuthKind } from '../lib/types';
+
+const field =
+  'w-full px-2 py-1.5 bg-slate-800 text-white text-sm rounded-lg border border-teal-600 focus:outline-none focus:ring-2 focus:ring-teal-400';
+const smallButton =
+  'px-2 py-1 text-xs rounded-lg border border-teal-600 text-teal-200 hover:bg-slate-700/50 hover:text-white disabled:opacity-50 cursor-pointer disabled:cursor-default transition-colors';
+
+export default function ProfileSwitcher() {
+  const { profiles, currentId, status, isBusy, error, init, select, create, remove, login, setApiKey } =
+    useProfilesStore();
+  const [showNew, setShowNew] = useState(false);
+  const [name, setName] = useState('');
+  const [authKind, setAuthKind] = useState<AuthKind>('subscription');
+  const [apiKey, setApiKeyInput] = useState('');
+  const [confirmDelete, setConfirmDelete] = useState(false);
+
+  useEffect(() => {
+    init();
+  }, []);
+
+  useEffect(() => {
+    setConfirmDelete(false);
+    setApiKeyInput('');
+  }, [currentId]);
+
+  const current = profiles.find((p) => p.id === currentId);
+
+  const handleCreate = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!name.trim()) return;
+    await create(name, authKind, authKind === 'api_key' ? apiKey : undefined);
+    if (!useProfilesStore.getState().error) {
+      setName('');
+      setApiKeyInput('');
+      setShowNew(false);
+    }
+  };
+
+  const handleSaveKey = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!apiKey.trim()) return;
+    await setApiKey(apiKey);
+    setApiKeyInput('');
+  };
+
+  const account = [status?.email, status?.subscriptionType].filter(Boolean).join(' · ');
+
+  return (
+    <div className="px-4 py-3 border-b border-slate-700/50 space-y-2">
+      <div className="flex items-center gap-2">
+        <select
+          aria-label="Profile"
+          value={currentId ?? ''}
+          onChange={(e) => select(e.target.value)}
+          disabled={isBusy}
+          className={field}
+        >
+          {profiles.map((profile) => (
+            <option key={profile.id} value={profile.id}>
+              {profile.name}
+            </option>
+          ))}
+        </select>
+        <button
+          onClick={() => setShowNew(!showNew)}
+          className="text-teal-400 hover:text-white hover:bg-slate-700/50 rounded-lg p-1.5 transition-all cursor-pointer"
+          title="New profile"
+          aria-label="New profile"
+          aria-expanded={showNew}
+        >
+          <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+            <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 4v16m8-8H4" />
+          </svg>
+        </button>
+      </div>
+
+      {showNew && (
+        <form onSubmit={handleCreate} className="space-y-2">
+          <input
+            aria-label="Profile name"
+            value={name}
+            onChange={(e) => setName(e.target.value)}
+            placeholder="Profile name"
+            className={field}
+            autoFocus
+          />
+          <select
+            aria-label="Sign-in method"
+            value={authKind}
+            onChange={(e) => setAuthKind(e.target.value as AuthKind)}
+            className={field}
+          >
+            <option value="subscription">Claude subscription</option>
+            <option value="api_key">API key</option>
+          </select>
+          {authKind === 'api_key' && (
+            <input
+              aria-label="API key"
+              type="password"
+              value={apiKey}
+              onChange={(e) => setApiKeyInput(e.target.value)}
+              placeholder="sk-ant-..."
+              className={field}
+            />
+          )}
+          <button type="submit" disabled={isBusy || !name.trim()} className={smallButton}>
+            Create profile
+          </button>
+        </form>
+      )}
+
+      {current && !showNew && (
+        <div className="text-xs text-teal-300 space-y-2">
+          {current.auth_kind === 'subscription' ? (
+            <div className="flex items-center justify-between gap-2">
+              <span className="truncate" title={account}>
+                {!status ? 'Checking login…' : status.loggedIn ? account || 'Logged in' : 'Not logged in'}
+              </span>
+              {status && !status.loggedIn && (
+                <button onClick={login} disabled={isBusy} className={smallButton}>
+                  {isBusy ? 'Waiting for browser…' : 'Log in'}
+                </button>
+              )}
+            </div>
+          ) : (
+            <form onSubmit={handleSaveKey} className="space-y-2">
+              <span>{!status ? 'Checking key…' : status.loggedIn ? 'API key saved' : 'No API key yet'}</span>
+              <div className="flex items-center gap-2">
+                <input
+                  aria-label={status?.loggedIn ? 'Replace API key' : 'API key'}
+                  type="password"
+                  value={apiKey}
+                  onChange={(e) => setApiKeyInput(e.target.value)}
+                  placeholder={status?.loggedIn ? 'Replace key' : 'sk-ant-...'}
+                  className={field}
+                />
+                <button type="submit" disabled={isBusy || !apiKey.trim()} className={smallButton}>
+                  Save
+                </button>
+              </div>
+            </form>
+          )}
+
+          {profiles.length > 1 &&
+            (confirmDelete ? (
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="w-full text-red-300">Delete profile and its chats?</span>
+                <button onClick={() => remove(current.id)} disabled={isBusy} className={smallButton}>
+                  Delete
+                </button>
+                <button onClick={() => setConfirmDelete(false)} className={smallButton}>
+                  Cancel
+                </button>
+              </div>
+            ) : (
+              <button
+                onClick={() => setConfirmDelete(true)}
+                className="text-teal-500 hover:text-red-300 cursor-pointer transition-colors"
+              >
+                Delete profile
+              </button>
+            ))}
+        </div>
+      )}
+
+      {error && (
+        <p role="alert" className="text-xs text-red-300 break-words">
+          {error}
+        </p>
+      )}
+    </div>
+  );
+}

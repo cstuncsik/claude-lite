@@ -2,6 +2,7 @@ import { useEffect, useState, memo } from 'react';
 import { useProjectsStore } from '../store/projects';
 import { useChatsStore } from '../store/chats';
 import ChatHistory from './ChatHistory';
+import ProfileSwitcher from './ProfileSwitcher';
 import type { Chat } from '../lib/types';
 
 const ChatItem = memo(({ chat, isActive, onSelect, onDelete }: {
@@ -100,6 +101,8 @@ export default function Sidebar() {
         </h1>
         <p className="text-xs text-teal-400 mt-1">AI Chat Client</p>
       </div>
+
+      <ProfileSwitcher />
 
       {/* New Chat Button */}
       <div className="p-4">
