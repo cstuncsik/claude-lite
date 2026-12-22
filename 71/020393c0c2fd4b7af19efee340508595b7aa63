@@ -1,0 +1,84 @@
+src-tauri/src/state.rs
+  s_f0f0d6ac8fa353::t_7266d3ec7701b3 5,8,16-17
+src/App.tsx
+  s_f0f0d6ac8fa353::t_e12553cf4915b8 9,13
+src-tauri/src/commands/projects.rs
+  s_f0f0d6ac8fa353::t_7266d3ec7701b3 5-6,51-65,68-69
+  s_f0f0d6ac8fa353::t_37d40b50d58de9 3,66-67
+  s_f0f0d6ac8fa353::t_25f1c3ac683e8d 70
+src/components/ChatView.tsx
+  s_f0f0d6ac8fa353::t_9ee66179f64147 243,251,391,461
+  s_f0f0d6ac8fa353::t_c69f9957d8bf94 3,9-82,85-158,177-187,196,203,236-238,389,413-422,425,442,466
+  s_f0f0d6ac8fa353::t_56eaf6d489de2f 6,159-175,383,423
+  s_f0f0d6ac8fa353::t_3d1981ac49a7b5 83-84
+  s_f0f0d6ac8fa353::t_8ab5b2f452bb32 239
+src/lib/tauri.test.ts
+  s_f0f0d6ac8fa353::t_360d4554c21fc1 68-69,71
+src/lib/tauri.ts
+  s_f0f0d6ac8fa353::t_e12553cf4915b8 3,26-28,39-42
+src/store/chats.ts
+  s_f0f0d6ac8fa353::t_360d4554c21fc1 2,12-16,24-26,30-49,57-59,73,120-121,126,140-142,147-170,172-173,177-188,190-191,193-202,204-215,220
+src-tauri/Cargo.toml
+  s_f0f0d6ac8fa353::t_73a1bfc02b7046 23,26
+src/components/MessageInput.tsx
+  s_f0f0d6ac8fa353::t_ae71225de21512 4-5
+  s_f0f0d6ac8fa353::t_56eaf6d489de2f 14-20,34,312-337
+src/components/ChatView.test.tsx
+  s_f0f0d6ac8fa353::t_5fe7cb0d6f20cb 1-76
+src-tauri/src/engine.rs
+  s_f0f0d6ac8fa353::t_7266d3ec7701b3 504-510,514,529,533,537-622,626-645,650,660-665,669-670,678,683,692,697,706,713-775
+  s_f0f0d6ac8fa353::t_97c48a7018fbf9 6-8,12-13,30-42,65,73,88,101,124,133-210,212-213,218-227,229-267,274,279-293,300-303,305,307-316,334-336,340,351-353,355-388,395-396,482,498
+  s_f0f0d6ac8fa353::t_c79d6f9d12387a 11,342-348,393,398
+  s_f0f0d6ac8fa353::t_b0d4b79e1e590c 341
+src/store/chats.test.ts
+  s_f0f0d6ac8fa353::t_360d4554c21fc1 10-11,24,88-90,92-97,100-104,108-145,153-160,164-167,169-172,183-225
+src-tauri/src/lib.rs
+  s_f0f0d6ac8fa353::t_7266d3ec7701b3 15,36,57,65-66
+src/lib/types.ts
+  s_f0f0d6ac8fa353::t_e12553cf4915b8 31-32,35-37,42-44,70-71,75-85,87-93
+src/store/profiles.test.ts
+  s_f0f0d6ac8fa353::t_c69f9957d8bf94 55
+src/lib/utils.test.ts
+  s_f0f0d6ac8fa353::t_5fe7cb0d6f20cb 2,25-37
+  s_f0f0d6ac8fa353::t_2c58cd34310897 38
+src/store/projects.test.ts
+  s_f0f0d6ac8fa353::t_5fe7cb0d6f20cb 8,73-87
+  s_f0f0d6ac8fa353::t_82c780d821a0ad 88
+README.md
+  s_f0f0d6ac8fa353::t_1e28673069a67c 14,85-97
+  s_f0f0d6ac8fa353::t_8ed83636e0b9ca 98
+src-tauri/src/commands/chat.rs
+  s_f0f0d6ac8fa353::t_7266d3ec7701b3 3-4,6,8,12-14,93-105,143-144,151-153,166,169-170,173-176,182-214,233,237
+src/components/Sidebar.tsx
+  s_f0f0d6ac8fa353::t_ae71225de21512 7,53,205-207,209-210,212-213
+  s_f0f0d6ac8fa353::t_3d1981ac49a7b5 208,211
+src/store/projects.ts
+  s_f0f0d6ac8fa353::t_e12553cf4915b8 15,67-77
+  s_f0f0d6ac8fa353::t_84d86aa665fdc4 78-79
+src/lib/utils.ts
+  s_f0f0d6ac8fa353::t_ae71225de21512 1-11
+src-tauri/src/db/models.rs
+  s_f0f0d6ac8fa353::t_73a1bfc02b7046 34-36,58,68-72,87-88,104,120
+src-tauri/src/db/mod.rs
+  s_f0f0d6ac8fa353::t_73a1bfc02b7046 35-43,45,50-52,232-239,242,248,258-259,272,279,291,323-332,347,357,374
+  s_f0f0d6ac8fa353::t_7266d3ec7701b3 431-465,488-489
+  s_f0f0d6ac8fa353::t_a97db0be12cba3 430
+src-tauri/Cargo.lock
+  s_f0f0d6ac8fa353::t_093c0689f8c5b1 100-120,612,959,975-976,991-999,1029-1034,1151,3265,3404-3412,3459-3468,3489-3498,3517-3525,3654-3678,3738,3843-3848,4791-4830,4963,5089,5670-5729,5858,6503,6640
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "71020393c0c2fd4b7af19efee340508595b7aa63",
+  "prompts": {},
+  "sessions": {
+    "s_f0f0d6ac8fa353": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "57bc3eac-6b8d-4669-80d0-90058ce738c6",
+        "model": "claude-fable-5-2"
+      },
+      "human_author": "Csaba Tuncsik <csaba.tuncsik@gmail.com>"
+    }
+  }
+}
