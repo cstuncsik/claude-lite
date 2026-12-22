@@ -12,6 +12,9 @@ A lightweight desktop client for Claude AI with local data persistence.
 - 🎭 Separate profiles (personas), each with its own account
 - 📁 Organize chats into projects
 - 🛠️ Tools in a project folder (read, edit, run commands), with a permission prompt before risky ones
+- 🔌 MCP servers per profile, with the same permission prompt before every call
+- 🎚️ Effort picker for each message
+- 🧠 Claude's thinking shown in the chat, collapsed
 - 💾 Local SQLite storage for all data
 - 🌊 Real-time streaming responses
 - 🎨 Clean, dark-mode interface
@@ -22,7 +25,7 @@ A lightweight desktop client for Claude AI with local data persistence.
 - [Rust](https://rustup.rs/) (latest stable)
 - [Node.js](https://nodejs.org/) (v18 or later)
 - [pnpm](https://pnpm.io/) (v9 or later)
-- [Claude Code CLI](https://code.claude.com/docs) (`claude` on your PATH, or set `CLAUDE_BIN`): the app runs it as its chat engine
+- [Claude Code CLI](https://code.claude.com/docs) (`claude` on your PATH, or set `CLAUDE_BIN`): the app runs it as its chat engine. Tested with version 2.1.334
 - An [Anthropic API key](https://console.anthropic.com/) or a Claude subscription
 
 ## Setup
@@ -52,6 +55,39 @@ deletes its chats, its key or login, and its config directory.
 
 Subscription login is for your own use on your own machine.
 
+## MCP servers
+
+Each profile has its own list of MCP servers. Click "MCP servers" under the profile dropdown,
+edit the JSON and save. It is the standard shape:
+
+```json
+{
+  "mcpServers": {
+    "notes": {
+      "command": "/usr/local/bin/node",
+      "args": ["/Users/me/servers/notes.js"],
+      "env": { "NOTES_DIR": "/Users/me/notes" }
+    }
+  }
+}
+```
+
+- The list is saved as `claude-lite-mcp.json` in the profile's config directory (see
+  [Data Storage](#data-storage)) and is deleted with the profile. On macOS and Linux only your
+  user can read it.
+- Each server is a command the `claude` CLI runs on your machine, and it is started again for
+  every message. A slow or hung server delays every reply in that profile's folder chats.
+- Use full paths, or set `PATH` in `env`: an app opened from Finder has a short `PATH`. Relative
+  paths in arguments resolve against the chat's project folder, and a relative `command` is refused.
+- Servers load only in chats that have a project folder.
+- A server's tools and resources ask **Allow** or **Deny** like the built-in tools, in every
+  mode, **Accept edits** and **Plan** included.
+- Only these servers are loaded. A project's `.mcp.json` and `.claude/settings.json` (hooks, env)
+  and your claude.ai connectors are not.
+- Servers that did not connect are named under the chat.
+- Servers do not get the profile's API key in their environment. Commands the model runs (Bash)
+  still do.
+
 ## Troubleshooting
 
 If you encounter issues, see [TROUBLESHOOTING.md](TROUBLESHOOTING.md) for common problems and solutions.
@@ -76,6 +112,7 @@ The built application will be in `src-tauri/target/release/bundle/`.
 ### Creating a Chat
 1. Click "New Chat" to start a conversation
 2. Type your message and press Enter (or click Send)
+3. "Effort" next to the model sets how hard Claude works on the messages you send. "Default" leaves it to the CLI
 
 ### Organizing with Projects
 1. Click the "+" button next to "Projects" in the sidebar
@@ -113,7 +150,7 @@ Chats are stored locally in SQLite, in `claude.db` under the app data directory:
 - **macOS**: `~/Library/Application Support/com.csaba.claude-lite/`
 - **Windows**: `%APPDATA%\com.csaba.claude-lite\`
 
-Each profile's CLI config directory (login, session history) is in `profiles/<id>` next to it.
+Each profile's CLI config directory (login, session history, MCP servers) is in `profiles/<id>` next to it.
 
 ## Project Structure
 
