@@ -1,0 +1,20 @@
+src-tauri/src/commands/chat.rs
+  s_031694e90ce1ad::t_49cde6986ff25d 76-89,102,190
+  s_031694e90ce1ad::t_d0262776ab9fec 254-279
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "d488cd88f3235814604e0df7ec131e7a5d3080f5",
+  "prompts": {},
+  "sessions": {
+    "s_031694e90ce1ad": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "a0fe0590-312a-40bd-b531-107b05699ad4",
+        "model": "claude-fable-5-2"
+      },
+      "human_author": "Csaba Tuncsik <csaba.tuncsik@gmail.com>"
+    }
+  }
+}
