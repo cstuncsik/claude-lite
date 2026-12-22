@@ -13,6 +13,10 @@ export const setProfileApiKey = (profileId: string, apiKey: string) =>
 export const deleteProfile = (profileId: string) => invoke('delete_profile', { profileId });
 export const profileStatus = (profileId: string) => invoke<AuthStatus>('profile_status', { profileId });
 export const loginProfile = (profileId: string) => invoke<AuthStatus>('login_profile', { profileId });
+// The profile's MCP servers as `{"mcpServers": {...}}` JSON text.
+export const getMcpConfig = (profileId: string) => invoke<string>('get_mcp_config', { profileId });
+export const saveMcpConfig = (profileId: string, config: string) =>
+  invoke('save_mcp_config', { profileId, config });
 
 // Projects
 export const listProjects = () => invoke<Project[]>('list_projects');

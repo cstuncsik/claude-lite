@@ -48,6 +48,8 @@ pub fn run() {
             commands::delete_profile,
             commands::profile_status,
             commands::login_profile,
+            commands::get_mcp_config,
+            commands::save_mcp_config,
             commands::list_projects,
             commands::create_project,
             commands::get_project,

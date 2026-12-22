@@ -8,13 +8,18 @@ const smallButton =
   'px-2 py-1 text-xs rounded-lg border border-teal-600 text-teal-200 hover:bg-slate-700/50 hover:text-white disabled:opacity-50 cursor-pointer disabled:cursor-default transition-colors';
 
 export default function ProfileSwitcher() {
-  const { profiles, currentId, status, isBusy, error, init, select, create, remove, login, setApiKey } =
-    useProfilesStore();
+  const {
+    profiles, currentId, status, isBusy, error,
+    init, select, create, remove, login, setApiKey, loadMcpConfig, saveMcpConfig,
+  } = useProfilesStore();
   const [showNew, setShowNew] = useState(false);
   const [name, setName] = useState('');
   const [authKind, setAuthKind] = useState<AuthKind>('subscription');
   const [apiKey, setApiKeyInput] = useState('');
   const [confirmDelete, setConfirmDelete] = useState(false);
+  // The MCP editor's text. Null while the editor is closed.
+  const [mcpText, setMcpText] = useState<string | null>(null);
+  const [mcpSaved, setMcpSaved] = useState(false);
 
   useEffect(() => {
     init();
@@ -23,6 +28,9 @@ export default function ProfileSwitcher() {
   useEffect(() => {
     setConfirmDelete(false);
     setApiKeyInput('');
+    // Text loaded for one profile must never be saved into another.
+    setMcpText(null);
+    setMcpSaved(false);
   }, [currentId]);
 
   const current = profiles.find((p) => p.id === currentId);
@@ -43,6 +51,20 @@ export default function ProfileSwitcher() {
     if (!apiKey.trim()) return;
     await setApiKey(apiKey);
     setApiKeyInput('');
+  };
+
+  const closeMcp = () => {
+    setMcpText(null);
+    setMcpSaved(false);
+    // A refused save's message goes with the editor.
+    useProfilesStore.setState({ error: null });
+  };
+
+  const toggleMcp = async () => {
+    if (mcpText !== null) return closeMcp();
+    setMcpSaved(false);
+    const text = await loadMcpConfig();
+    if (text !== null) setMcpText(text);
   };
 
   const account = [status?.email, status?.subscriptionType].filter(Boolean).join(' · ');
@@ -141,6 +163,55 @@ export default function ProfileSwitcher() {
                 </button>
               </div>
             </form>
+          )}
+
+          <button
+            type="button"
+            onClick={toggleMcp}
+            disabled={isBusy}
+            aria-expanded={mcpText !== null}
+            className={smallButton}
+          >
+            MCP servers
+          </button>
+          {mcpText !== null && (
+            // Capped: the profile block sits outside the sidebar's scrolling part.
+            <div className="space-y-2 max-h-[50vh] overflow-y-auto">
+              <p>
+                Each server is a command the CLI runs on this machine, started again for every message.
+                Use full paths, also in arguments: an app opened from Finder has a short PATH, and
+                relative paths resolve against the chat's project folder. Servers load only in chats
+                that have a project folder.
+              </p>
+              <textarea
+                aria-label="MCP servers JSON"
+                value={mcpText}
+                onChange={(e) => {
+                  setMcpText(e.target.value);
+                  setMcpSaved(false);
+                }}
+                disabled={isBusy}
+                spellCheck={false}
+                autoCorrect="off"
+                wrap="off"
+                rows={6}
+                className="w-full px-2 py-1.5 bg-slate-800 text-white rounded-lg border border-teal-600 focus:outline-none focus:ring-2 focus:ring-teal-400 font-mono text-xs resize-y"
+              />
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={async () => setMcpSaved(await saveMcpConfig(mcpText))}
+                  disabled={isBusy}
+                  className={smallButton}
+                >
+                  Save MCP servers
+                </button>
+                <button type="button" onClick={closeMcp} className={smallButton}>
+                  Close
+                </button>
+                <span role="status">{mcpSaved ? 'Saved' : null}</span>
+              </div>
+            </div>
           )}
 
           {profiles.length > 1 &&
