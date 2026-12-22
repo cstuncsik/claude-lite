@@ -430,21 +430,27 @@ fn turn_command(
                 .args(["--disallowedTools", "AskUserQuestion"])
                 .args(["--settings", MCP_ASK]);
             let file = profile.config_dir.join(MCP_FILE);
-            // Only the profile's own file counts: a run file without it is left over.
-            if let Ok(text) = std::fs::read_to_string(&file) {
-                let cwd = profile.config_dir.join(MCP_CWD);
+            let run_file = profile.config_dir.join(MCP_RUN_FILE);
+            match std::fs::read_to_string(&file) {
+                // No servers. A run file left by an earlier config still holds its `env` values.
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                    let _ = std::fs::remove_file(&run_file);
+                }
+                Err(e) => return Err(e.into()),
                 // ponytail: unix only. Elsewhere servers still start in the project folder.
-                match mcp_run_config(&text, &cwd).filter(|_| cfg!(unix)) {
-                    Some(run) => {
-                        std::fs::create_dir_all(&cwd)?;
-                        let run_file = profile.config_dir.join(MCP_RUN_FILE);
-                        write_private(&run_file, &run)?;
-                        cmd.arg("--mcp-config").arg(run_file);
-                    }
-                    // Not JSON, so nothing can start from it: the CLI gets it to report it.
-                    None => {
-                        cmd.arg("--mcp-config").arg(file);
-                    }
+                Ok(_) if !cfg!(unix) => {
+                    cmd.arg("--mcp-config").arg(file);
+                }
+                Ok(text) => {
+                    let cwd = profile.config_dir.join(MCP_CWD);
+                    // The CLI's parser takes some text serde_json refuses (a BOM, `1e999`) and
+                    // would start those servers in the project folder, so it never gets it.
+                    let run = mcp_run_config(&text, &cwd).ok_or_else(|| AppError {
+                        message: "MCP config is not valid JSON. Fix it under MCP servers.".to_string(),
+                    })?;
+                    std::fs::create_dir_all(&cwd)?;
+                    write_private(&run_file, &run)?;
+                    cmd.arg("--mcp-config").arg(run_file);
                 }
             }
         }
@@ -961,16 +967,13 @@ mod tests {
         };
         let file = profile.config_dir.join("claude-lite-mcp.json");
 
-        // Neither the folder's file nor a run file left by an earlier config is passed.
-        std::fs::write(profile.config_dir.join("claude-lite-mcp.run.json"), r#"{"mcpServers":{}}"#).unwrap();
+        // Neither the folder's file nor a run file left by an earlier config is passed, and
+        // the left-over one goes: it still holds the old `env` values.
+        let run_file = profile.config_dir.join("claude-lite-mcp.run.json");
+        std::fs::write(&run_file, r#"{"mcpServers":{}}"#).unwrap();
         let without_file = args(Some(&tools));
         assert!(!without_file.contains(&"--mcp-config".to_string()), "{without_file:?}");
-
-        // Text the CLI cannot start anything from goes to it as it is, so the CLI reports it.
-        std::fs::write(&file, "not json").unwrap();
-        let broken = args(Some(&tools));
-        assert_eq!(mcp_configs(&broken), [&file.to_string_lossy()], "{broken:?}");
-        assert!(closed(&broken, "--mcp-config"), "{broken:?}");
+        assert!(!run_file.exists());
 
         std::fs::write(&file, r#"{"mcpServers":{"echo":{"command":"node"}}}"#).unwrap();
         let text_only = args(None);
@@ -978,6 +981,30 @@ mod tests {
         assert!(!text_only.contains(&"--settings".to_string()), "{text_only:?}");
         assert!(pair(&text_only, "--tools", ""), "{text_only:?}");
         assert!(closed(&text_only, "--tools"), "{text_only:?}");
+        std::fs::remove_dir_all(temp).ok();
+    }
+
+    // The CLI's own parser takes some of this text (a BOM, for one) and would start its servers
+    // in the project folder.
+    #[cfg(unix)]
+    #[test]
+    fn a_config_the_app_cannot_read_as_json_fails_the_turn() {
+        let (temp, profile, folder) = profile_and_folder();
+        let tools = tools_in(&folder, "manual");
+        let file = profile.config_dir.join("claude-lite-mcp.json");
+        let refusal = || {
+            turn_command(&profile, &Session::Ephemeral, "haiku", None, None, Some(&tools))
+                .expect_err("the turn is refused")
+                .message
+        };
+
+        for text in ["not json", "\u{feff}{\"mcpServers\":{\"echo\":{\"command\":\"node\"}}}"] {
+            std::fs::write(&file, text).unwrap();
+            assert_eq!(refusal(), "MCP config is not valid JSON. Fix it under MCP servers.", "{text}");
+        }
+        // Not UTF-8: unreadable is not the same as absent.
+        std::fs::write(&file, [0xff, 0xfe, b'{', b'}']).unwrap();
+        refusal();
         std::fs::remove_dir_all(temp).ok();
     }
 
@@ -989,6 +1016,8 @@ mod tests {
         let tools = tools_in(&folder, "manual");
         let servers = r#"{"mcpServers":{"echo":{"command":"node","args":["s.js"]}}}"#;
         std::fs::write(profile.config_dir.join("claude-lite-mcp.json"), servers).unwrap();
+        let earlier = r#"{"mcpServers":{"old":{"command":"node"}}}"#;
+        std::fs::write(profile.config_dir.join("claude-lite-mcp.run.json"), earlier).unwrap();
 
         let args =
             args_of(&turn_command(&profile, &Session::Ephemeral, "haiku", None, None, Some(&tools)).unwrap());
@@ -1000,6 +1029,7 @@ mod tests {
         assert!(cwd.is_dir());
         let run: Value = serde_json::from_str(&std::fs::read_to_string(&run_file).unwrap()).unwrap();
         assert_eq!(run["mcpServers"]["echo"]["command"], "/bin/sh");
+        assert!(run["mcpServers"].get("old").is_none(), "{run}");
         assert_eq!(run["mcpServers"]["echo"]["args"][3], *cwd.to_string_lossy());
         assert_eq!(std::fs::metadata(&run_file).unwrap().permissions().mode() & 0o777, 0o600);
         std::fs::remove_dir_all(temp).ok();
@@ -1037,7 +1067,32 @@ mod tests {
         assert_eq!(run(r#"{"mcpServers":{},"other":{"command":"x"}}"#), empty);
         assert_eq!(run("{}"), empty);
         assert_eq!(run(r#"{"mcpServers":[]}"#), empty);
+        // Entries that are not objects are not servers the CLI starts: they stay as they are.
+        let odd = json!({ "mcpServers": { "x": "node", "y": null } });
+        assert_eq!(run(&odd.to_string()), odd);
         assert_eq!(mcp_run_config("not json", dir), None);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_wrapped_server_starts_in_the_folder_with_its_arguments_unchanged() {
+        let temp = temp_dir();
+        std::fs::create_dir_all(temp.join("mcp cwd")).unwrap();
+        // Canonical, so the `pwd` below prints the same path.
+        let dir = temp.join("mcp cwd").canonicalize().unwrap();
+        let servers = json!({ "mcpServers": { "x": {
+            "command": "/bin/sh",
+            "args": ["-c", "pwd; printf '%s|' \"$@\"", "x", "$HOME", "a b"],
+        } } });
+
+        let run: Value = serde_json::from_str(&mcp_run_config(&servers.to_string(), &dir).unwrap()).unwrap();
+        let server = &run["mcpServers"]["x"];
+        let args = server["args"].as_array().unwrap().iter().map(|arg| arg.as_str().unwrap());
+        let output =
+            std::process::Command::new(server["command"].as_str().unwrap()).args(args).output().unwrap();
+
+        assert_eq!(String::from_utf8_lossy(&output.stdout), format!("{}\n$HOME|a b|", dir.display()));
+        std::fs::remove_dir_all(temp).ok();
     }
 
     fn real_profile() -> Profile {

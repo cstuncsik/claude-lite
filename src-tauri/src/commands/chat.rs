@@ -83,8 +83,8 @@ fn check_effort(effort: Option<&str>) -> Result<()> {
 }
 
 /// What goes into `messages.blocks`: the turn as JSON when it has more than text.
-fn stored_blocks(blocks: &[engine::Block]) -> Option<String> {
-    engine::has_more_than_text(blocks).then(|| serde_json::to_string(blocks).ok()).flatten()
+fn stored_blocks(blocks: &[engine::Block]) -> Result<Option<String>> {
+    Ok(engine::has_more_than_text(blocks).then(|| serde_json::to_string(blocks)).transpose()?)
 }
 
 #[tauri::command]
@@ -187,7 +187,7 @@ pub async fn send_message(
 
     // Save assistant message
     let mut assistant_message = Message::new_assistant(chat_id.clone(), engine::text_of(&blocks));
-    assistant_message.blocks = stored_blocks(&blocks);
+    assistant_message.blocks = stored_blocks(&blocks)?;
     db::create_message(&state.db, assistant_message.clone()).await?;
 
     Ok(assistant_message)
@@ -271,9 +271,9 @@ mod tests {
         let text = || Block::Text { text: "hi".into() };
         let thinking = Block::Thinking { text: "hm".into() };
         assert_eq!(
-            stored_blocks(&[thinking, text()]).as_deref(),
+            stored_blocks(&[thinking, text()]).unwrap().as_deref(),
             Some(r#"[{"type":"thinking","text":"hm"},{"type":"text","text":"hi"}]"#)
         );
-        assert_eq!(stored_blocks(&[text()]), None);
+        assert_eq!(stored_blocks(&[text()]).unwrap(), None);
     }
 }
