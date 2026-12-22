@@ -33,7 +33,6 @@ CREATE TABLE IF NOT EXISTS messages (
   images TEXT,
   documents TEXT,
   model TEXT,
-  extended_thinking INTEGER DEFAULT 0,
   created_at TEXT NOT NULL
 );
 

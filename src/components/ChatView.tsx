@@ -181,7 +181,6 @@ export default function ChatView() {
 		streamingChatId,
 		permissions,
 		answerPermission,
-		isThinking,
 		isSending,
 		error,
 	} = useChatsStore();
@@ -279,12 +278,6 @@ export default function ChatView() {
 													.replace("-20250929", "")
 													.replace("-20250514", "")
 													.replace("-20250805", "")}
-											</span>
-										)}
-										{(message.extended_thinking === true ||
-											message.extended_thinking === 1) && (
-											<span className="text-xs text-orange-300 bg-orange-400/10 px-2 py-0.5 rounded-full border border-orange-400/20">
-												Extended thinking
 											</span>
 										)}
 									</div>
@@ -406,9 +399,7 @@ export default function ChatView() {
 									<span className="text-xs font-semibold text-teal-400 uppercase tracking-wider">
 										Claude
 									</span>
-									<span className="text-xs text-teal-500">
-										{isThinking ? "thinking..." : "typing..."}
-									</span>
+									<span className="text-xs text-teal-500">typing...</span>
 								</div>
 								<Blocks blocks={streamingBlocks} />
 								{permissions.map((request) => (

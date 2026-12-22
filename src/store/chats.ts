@@ -1,5 +1,5 @@
 import { create } from 'zustand';
-import type { Block, Chat, Message, MessageImage, MessageDocument, PermissionMode, PermissionRequest, StreamChunk } from '../lib/types';
+import type { Block, Chat, Effort, Message, MessageImage, MessageDocument, PermissionMode, PermissionRequest, StreamChunk } from '../lib/types';
 import * as api from '../lib/tauri';
 
 interface ChatsState {
@@ -8,7 +8,6 @@ interface ChatsState {
   messages: Message[];
   isLoading: boolean;
   isSending: boolean;
-  isThinking: boolean;
   // The running turn so far. It belongs to streamingChatId, which may not be the chat on screen.
   streamingBlocks: Block[];
   streamingChatId: string | null;
@@ -20,7 +19,7 @@ interface ChatsState {
   selectChat: (chat: Chat | null) => Promise<void>;
   createChat: (projectId?: string) => Promise<Chat>;
   deleteChat: (chatId: string) => Promise<void>;
-  sendMessage: (content: string, projectId?: string, model?: string, images?: MessageImage[], extendedThinking?: boolean, documents?: MessageDocument[]) => Promise<void>;
+  sendMessage: (content: string, projectId?: string, model?: string, images?: MessageImage[], effort?: Effort, documents?: MessageDocument[]) => Promise<void>;
   handleStreamChunk: (chunk: StreamChunk) => void;
   answerPermission: (requestId: string, allow: boolean) => Promise<void>;
   setPermissionMode: (mode: PermissionMode) => Promise<void>;
@@ -53,7 +52,6 @@ export const useChatsStore = create<ChatsState>((set, get) => ({
   messages: [],
   isLoading: false,
   isSending: false,
-  isThinking: false,
   streamingBlocks: [],
   streamingChatId: null,
   permissions: [],
@@ -116,7 +114,7 @@ export const useChatsStore = create<ChatsState>((set, get) => ({
     }
   },
 
-  sendMessage: async (content, projectId, model, images, extendedThinking, documents) => {
+  sendMessage: async (content, projectId, model, images, effort, documents) => {
     const chat = get().currentChat;
     if (!chat) return;
 
@@ -129,14 +127,12 @@ export const useChatsStore = create<ChatsState>((set, get) => ({
       images,
       documents,
       model,
-      extended_thinking: extendedThinking,
       created_at: new Date().toISOString(),
     };
 
     set((state) => ({
       messages: [...state.messages, userMessage],
       isSending: true,
-      isThinking: extendedThinking || false,
       streamingBlocks: [],
       streamingChatId: chat.id,
       permissions: [],
@@ -144,7 +140,7 @@ export const useChatsStore = create<ChatsState>((set, get) => ({
     }));
 
     try {
-      const reply = await api.sendMessage(chat.id, content, projectId, model, images, extendedThinking, documents);
+      const reply = await api.sendMessage(chat.id, content, projectId, model, images, effort, documents);
       // The user may have opened another chat meanwhile. This one reloads when they come back.
       const here = get().currentChat?.id === chat.id;
       set((state) => ({
@@ -152,7 +148,6 @@ export const useChatsStore = create<ChatsState>((set, get) => ({
         streamingBlocks: [],
         streamingChatId: null,
         isSending: false,
-        isThinking: false,
       }));
 
       // Auto-generate title after first exchange (user + assistant message)
@@ -170,7 +165,7 @@ export const useChatsStore = create<ChatsState>((set, get) => ({
       }
     } catch (error) {
       // What streamed before the failure stays on screen, next to the error.
-      set({ error: String(error), isSending: false, isThinking: false, permissions: [] });
+      set({ error: String(error), isSending: false, permissions: [] });
     }
   },
 
@@ -180,7 +175,6 @@ export const useChatsStore = create<ChatsState>((set, get) => ({
       if (chunk.kind === 'permission') return { permissions: [...state.permissions, chunk] };
       return {
         streamingBlocks: applyChunk(state.streamingBlocks, chunk),
-        isThinking: false, // Once we start getting content, thinking is done
         // A result means the call was settled, whoever answered.
         permissions:
           chunk.kind === 'tool_result'

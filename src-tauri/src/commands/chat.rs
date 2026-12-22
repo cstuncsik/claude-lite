@@ -82,9 +82,17 @@ pub async fn send_message(
     project_id: Option<String>,
     model: Option<String>,
     images: Option<Vec<MessageImage>>,
-    extended_thinking: Option<bool>,
+    effort: Option<String>,
     documents: Option<Vec<MessageDocument>>,
 ) -> Result<Message> {
+    if let Some(effort) = &effort {
+        if !engine::EFFORTS.contains(&effort.as_str()) {
+            return Err(AppError {
+                message: format!("Unknown effort: {effort}"),
+            });
+        }
+    }
+
     // A chat runs as the profile that owns it, whichever profile is on screen.
     let profile = state
         .engine_profile(&db::chat_profile_id(&state.db, &chat_id).await?)
@@ -123,7 +131,6 @@ pub async fn send_message(
     user_message.images = images_json;
     user_message.documents = documents_json;
     user_message.model = Some(settings.model.clone());
-    user_message.extended_thinking = Some(if extended_thinking.unwrap_or(false) { 1 } else { 0 });
     db::create_message(&state.db, user_message.clone()).await?;
 
     // The CLI keeps the history itself, in a session that shares the chat's id.
@@ -146,6 +153,7 @@ pub async fn send_message(
             &profile,
             &session,
             &settings.model,
+            effort.as_deref(),
             settings.system_prompt.as_deref(),
             &content,
             tools.as_mut(),
@@ -228,6 +236,7 @@ pub async fn generate_title(
         &profile,
         &Session::Ephemeral,
         "haiku",
+        None,
         None,
         &MessageContent::Text(prompt),
         None,

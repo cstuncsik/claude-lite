@@ -31,6 +31,9 @@ pub enum Session {
 /// The bypass modes are left out on purpose: tools act on the user's machine.
 pub const PERMISSION_MODES: [&str; 3] = ["manual", "acceptEdits", "plan"];
 
+/// The CLI's `--effort` levels a message may ask for. No choice means no flag.
+pub const EFFORTS: [&str; 5] = ["low", "medium", "high", "xhigh", "max"];
+
 /// Turns tools on for a turn. Without it the turn is text only.
 pub struct Tools {
     /// The project folder: the CLI's working directory, where its tools act.
@@ -295,6 +298,7 @@ fn turn_command(
     profile: &Profile,
     session: &Session,
     model: &str,
+    effort: Option<&str>,
     system_prompt: Option<&str>,
     tools: Option<&Tools>,
 ) -> Result<Command> {
@@ -312,6 +316,9 @@ fn turn_command(
         // apiKeyHelper of its `.claude/settings.json` without asking. The chat's folder is not trusted.
         .arg("--strict-mcp-config")
         .args(["--setting-sources", "user"]);
+    if let Some(effort) = effort {
+        cmd.args(["--effort", effort]);
+    }
     // `--tools` and `--disallowedTools` take a list: never put a bare token right after them.
     match tools {
         // "stdio" is how the Agent SDK gets prompts: a `control_request` line on stdout, answered
@@ -341,12 +348,13 @@ pub async fn run(
     profile: &Profile,
     session: &Session,
     model: &str,
+    effort: Option<&str>,
     system_prompt: Option<&str>,
     content: &MessageContent,
     mut tools: Option<&mut Tools>,
     mut on_event: impl FnMut(&Event),
 ) -> Result<Vec<Block>> {
-    let mut cmd = turn_command(profile, session, model, system_prompt, tools.as_deref())?;
+    let mut cmd = turn_command(profile, session, model, effort, system_prompt, tools.as_deref())?;
 
     let mut child = cmd
         .stdin(Stdio::piped())
@@ -679,7 +687,7 @@ mod tests {
         let tools = tools_in(&profile.config_dir, "manual");
         for tools in [None, Some(&tools)] {
             for session in [Session::New("s".into()), Session::Resume("s".into()), Session::Ephemeral] {
-                let cmd = turn_command(&profile, &session, "haiku", None, tools).unwrap();
+                let cmd = turn_command(&profile, &session, "haiku", None, None, tools).unwrap();
                 let args = args_of(&cmd);
                 assert!(args.contains(&"--strict-mcp-config".to_string()), "{args:?}");
                 assert!(pair(&args, "--setting-sources", "user"), "{args:?}");
@@ -688,6 +696,17 @@ mod tests {
                 assert_eq!(env_of(&cmd, "CLAUDE_CODE_SUBPROCESS_ENV_SCRUB"), Some(None));
             }
         }
+        std::fs::remove_dir_all(profile.config_dir).ok();
+    }
+
+    #[test]
+    fn effort_reaches_the_cli_only_when_chosen() {
+        let profile = Profile { config_dir: temp_dir(), api_key: None };
+        let args = |effort| {
+            args_of(&turn_command(&profile, &Session::Ephemeral, "haiku", effort, None, None).unwrap())
+        };
+        assert!(!args(None).contains(&"--effort".to_string()));
+        assert!(pair(&args(Some("high")), "--effort", "high"));
         std::fs::remove_dir_all(profile.config_dir).ok();
     }
 
@@ -715,6 +734,7 @@ mod tests {
             &Session::New(id.clone()),
             "haiku",
             None,
+            None,
             &say("Remember the word kumquat. Reply with OK."),
             None,
             |event| {
@@ -732,6 +752,7 @@ mod tests {
             &profile,
             &Session::Resume(id),
             "haiku",
+            Some("low"),
             None,
             &say("Which word did I ask you to remember?"),
             None,
@@ -746,6 +767,7 @@ mod tests {
             &profile,
             &Session::Ephemeral,
             "haiku",
+            None,
             Some("Reply with the single word PONG and nothing else."),
             &say("hi"),
             None,
@@ -761,6 +783,7 @@ mod tests {
             &Session::Resume(uuid::Uuid::new_v4().to_string()),
             "haiku",
             None,
+            None,
             &say("hi"),
             None,
             |_| {},
@@ -772,6 +795,30 @@ mod tests {
         std::fs::remove_dir_all(profile.config_dir).ok();
     }
 
+    /// Real CLI, no key and no API call: the CLI only warns about an effort level it does not know.
+    #[tokio::test]
+    #[ignore]
+    async fn real_cli_knows_every_effort_level() {
+        assert_eq!(EFFORTS, ["low", "medium", "high", "xhigh", "max"]);
+        let profile = Profile { config_dir: temp_dir(), api_key: None };
+        let stderr_for = |level: &'static str| {
+            let mut cmd =
+                turn_command(&profile, &Session::Ephemeral, "haiku", Some(level), None, None).unwrap();
+            async move {
+                let output = cmd.stdin(Stdio::null()).output().await.unwrap();
+                assert!(output.status.success(), "{level}: {}", output.status);
+                String::from_utf8_lossy(&output.stderr).into_owned()
+            }
+        };
+        for level in ["low", "medium", "high", "xhigh", "max"] {
+            let stderr = stderr_for(level).await;
+            assert!(!stderr.contains("Unknown --effort"), "{level}: {stderr}");
+        }
+        let stderr = stderr_for("bogus").await;
+        assert!(stderr.contains("Unknown --effort"), "{stderr}");
+        std::fs::remove_dir_all(profile.config_dir).ok();
+    }
+
     /// Real CLI, no key and no API call: nothing in the turn's argv or env may force the mode.
     #[tokio::test]
     #[ignore]
@@ -779,7 +826,7 @@ mod tests {
         let profile = Profile { config_dir: temp_dir(), api_key: None };
         for (mode, reported) in PERMISSION_MODES.into_iter().zip(["default", "acceptEdits", "plan"]) {
             let tools = tools_in(&profile.config_dir, mode);
-            let mut child = turn_command(&profile, &Session::Ephemeral, "haiku", None, Some(&tools))
+            let mut child = turn_command(&profile, &Session::Ephemeral, "haiku", None, None, Some(&tools))
                 .unwrap()
                 .stdin(Stdio::piped())
                 .stdout(Stdio::piped())
@@ -819,6 +866,7 @@ mod tests {
             &Session::New(id.clone()),
             "haiku",
             None,
+            None,
             &say("Read notes.txt with the Read tool and tell me the secret word."),
             Some(&mut tools),
             |event| seen.push(event.clone()),
@@ -840,6 +888,7 @@ mod tests {
                 &profile,
                 &Session::Resume(id.clone()),
                 "haiku",
+                None,
                 None,
                 &say(&format!("Create the file {file} containing hi. If you are not allowed to, stop.")),
                 Some(&mut tools),

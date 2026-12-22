@@ -26,14 +26,15 @@ export interface Project {
 export interface ProjectSettings {
   model: string;
   system_prompt?: string;
-  max_tokens: number;
-  temperature: number;
   // Where the project's new chats run tools. Set with the folder picker.
   folder?: string | null;
 }
 
 // The CLI's --permission-mode values a chat may use. 'manual' asks before anything risky.
 export type PermissionMode = 'manual' | 'acceptEdits' | 'plan';
+
+// The CLI's --effort levels. No choice leaves the level to the CLI.
+export type Effort = 'low' | 'medium' | 'high' | 'xhigh' | 'max';
 
 export interface Chat {
   id: string;
@@ -65,8 +66,6 @@ export interface Message {
   images?: MessageImage[];
   documents?: MessageDocument[];
   model?: string;
-  // boolean for optimistic local messages; number (0/1) when loaded from SQLite
-  extended_thinking?: boolean | number;
   // JSON list of Block, set when the turn used tools.
   blocks?: string | null;
   created_at: string;

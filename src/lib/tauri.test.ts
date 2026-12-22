@@ -31,7 +31,7 @@ describe('tauri IPC wrappers', () => {
     expect(invokeMock).toHaveBeenCalledWith('create_chat', { projectId: null });
   });
 
-  it('sendMessage() applies null/false defaults for optional args', () => {
+  it('sendMessage() applies null defaults for optional args', () => {
     sendMessage('chat-1', 'hi');
     expect(invokeMock).toHaveBeenCalledWith('send_message', {
       chatId: 'chat-1',
@@ -39,7 +39,7 @@ describe('tauri IPC wrappers', () => {
       projectId: null,
       model: null,
       images: null,
-      extendedThinking: false,
+      effort: null,
       documents: null,
     });
   });
@@ -47,14 +47,14 @@ describe('tauri IPC wrappers', () => {
   it('sendMessage() forwards every provided argument', () => {
     const images = [{ data: 'aaa', media_type: 'image/png' }];
     const documents = [{ data: 'bbb', media_type: 'application/pdf', name: 'f.pdf' }];
-    sendMessage('chat-1', 'hi', 'proj-1', 'claude-x', images, true, documents);
+    sendMessage('chat-1', 'hi', 'proj-1', 'claude-x', images, 'high', documents);
     expect(invokeMock).toHaveBeenCalledWith('send_message', {
       chatId: 'chat-1',
       content: 'hi',
       projectId: 'proj-1',
       model: 'claude-x',
       images,
-      extendedThinking: true,
+      effort: 'high',
       documents,
     });
   });

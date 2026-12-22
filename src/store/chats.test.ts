@@ -85,8 +85,8 @@ describe('useChatsStore', () => {
     expect(s.messages).toEqual([]);
   });
 
-  it('handleStreamChunk builds the running turn in order and ends the thinking state', () => {
-    useChatsStore.setState({ streamingChatId: 'c1', isThinking: true });
+  it('handleStreamChunk builds the running turn in order', () => {
+    useChatsStore.setState({ streamingChatId: 'c1' });
     const { handleStreamChunk } = useChatsStore.getState();
 
     handleStreamChunk({ chat_id: 'c1', kind: 'text', delta: 'Hel' });
@@ -102,7 +102,6 @@ describe('useChatsStore', () => {
       { type: 'tool', id: 't1', name: 'Read', input: { file_path: 'a' }, result: 'kumquat', is_error: false },
       { type: 'text', text: 'Done' },
     ]);
-    expect(s.isThinking).toBe(false);
   });
 
   it('a permission request waits until it is answered, and the answer goes to the running chat', async () => {
@@ -179,6 +178,15 @@ describe('useChatsStore', () => {
       undefined,
       undefined,
     );
+  });
+
+  it('sendMessage passes the chosen effort on', async () => {
+    useChatsStore.setState({ currentChat: makeChat({ id: 'c1', title: 'Named' }) });
+    vi.mocked(api.sendMessage).mockResolvedValue({ id: 'm2', chat_id: 'c1', role: 'assistant', content: 'hey', created_at: '' });
+
+    await useChatsStore.getState().sendMessage('hello', undefined, 'sonnet', [], 'high', []);
+
+    expect(api.sendMessage).toHaveBeenCalledWith('c1', 'hello', undefined, 'sonnet', [], 'high', []);
   });
 
   it('sendMessage titles a new chat after its first exchange', async () => {

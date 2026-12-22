@@ -344,7 +344,7 @@ pub async fn create_message(pool: &SqlitePool, message: Message) -> Result<()> {
     let now = Utc::now().to_rfc3339();
 
     sqlx::query(
-        "INSERT INTO messages (id, chat_id, role, content, images, documents, model, extended_thinking, blocks, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        "INSERT INTO messages (id, chat_id, role, content, images, documents, model, blocks, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
     )
     .bind(&message.id)
     .bind(&message.chat_id)
@@ -353,7 +353,6 @@ pub async fn create_message(pool: &SqlitePool, message: Message) -> Result<()> {
     .bind(&message.images)
     .bind(&message.documents)
     .bind(&message.model)
-    .bind(&message.extended_thinking)
     .bind(&message.blocks)
     .bind(&message.created_at)
     .execute(pool)
@@ -371,7 +370,7 @@ pub async fn create_message(pool: &SqlitePool, message: Message) -> Result<()> {
 
 pub async fn list_messages(pool: &SqlitePool, chat_id: &str) -> Result<Vec<Message>> {
     let messages = sqlx::query_as::<_, Message>(
-        "SELECT id, chat_id, role, content, images, documents, model, extended_thinking, blocks, created_at FROM messages WHERE chat_id = ? ORDER BY created_at ASC",
+        "SELECT id, chat_id, role, content, images, documents, model, blocks, created_at FROM messages WHERE chat_id = ? ORDER BY created_at ASC",
     )
     .bind(chat_id)
     .fetch_all(pool)
@@ -472,7 +471,9 @@ mod tests {
         sqlx::raw_sql(
             "CREATE TABLE projects (id TEXT PRIMARY KEY NOT NULL, name TEXT NOT NULL, settings_json TEXT NOT NULL DEFAULT '{}', created_at TEXT NOT NULL, updated_at TEXT NOT NULL);
              CREATE TABLE chats (id TEXT PRIMARY KEY NOT NULL, project_id TEXT REFERENCES projects(id) ON DELETE CASCADE, title TEXT NOT NULL DEFAULT 'New Chat', created_at TEXT NOT NULL, updated_at TEXT NOT NULL);
-             INSERT INTO chats (id, title, created_at, updated_at) VALUES ('old', 'Old chat', 't', 't');",
+             INSERT INTO chats (id, title, created_at, updated_at) VALUES ('old', 'Old chat', 't', 't');
+             CREATE TABLE messages (id TEXT PRIMARY KEY NOT NULL, chat_id TEXT NOT NULL REFERENCES chats(id) ON DELETE CASCADE, role TEXT NOT NULL CHECK(role IN ('user', 'assistant')), content TEXT NOT NULL, images TEXT, documents TEXT, model TEXT, extended_thinking INTEGER DEFAULT 0, created_at TEXT NOT NULL);
+             INSERT INTO messages (id, chat_id, role, content, extended_thinking, created_at) VALUES ('m1', 'old', 'user', 'hi', 1, 't');",
         )
         .execute(&legacy)
         .await
@@ -487,6 +488,13 @@ mod tests {
         assert_eq!(chats[0].id, "old");
         assert_eq!(chats[0].cwd, None, "an old chat stays text only");
         assert_eq!(chats[0].permission_mode, "manual");
+
+        // The old table keeps its unused `extended_thinking` column.
+        let messages = list_messages(&pool, "old").await.unwrap();
+        assert_eq!(messages.len(), 1);
+        assert_eq!(messages[0].content, "hi");
+        create_message(&pool, Message::new_assistant("old".to_string(), "hey".to_string())).await.unwrap();
+        assert_eq!(list_messages(&pool, "old").await.unwrap().len(), 2);
         pool.close().await;
         std::fs::remove_file(path).ok();
     }
