@@ -85,10 +85,17 @@ export interface PermissionRequest {
   input: unknown;
 }
 
+// One MCP server of the profile, as the CLI reported it when the turn started.
+export interface McpServerStatus {
+  name: string;
+  status: string;
+}
+
 export type StreamChunk = { chat_id: string } & (
   | { kind: 'text'; delta: string }
   | { kind: 'thinking'; delta: string }
   | { kind: 'tool_use'; id: string; name: string; input: unknown }
   | { kind: 'tool_result'; id: string; content: string; is_error: boolean }
   | ({ kind: 'permission' } & PermissionRequest)
+  | { kind: 'mcp_servers'; servers: McpServerStatus[] }
 );

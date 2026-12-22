@@ -84,6 +84,28 @@ describe('ChatView', () => {
     expect(screen.queryByText('thinking...')).not.toBeInTheDocument();
   });
 
+  it('names the MCP servers that are not connected', () => {
+    const servers = [{ name: 'echo', status: 'connected' }, { name: 'broken', status: 'failed' }];
+    useChatsStore.setState({ currentChat: chat, mcpServers: { c1: servers } });
+
+    render(<ChatView />);
+
+    const status = screen.getByRole('status');
+    expect(status).toHaveTextContent('MCP servers: broken (failed)');
+    expect(status).not.toHaveTextContent('echo');
+  });
+
+  it('keeps one chat\'s MCP warning out of another chat', () => {
+    useChatsStore.setState({
+      currentChat: { ...chat, id: 'c2' },
+      mcpServers: { c1: [{ name: 'broken', status: 'failed' }] },
+    });
+
+    render(<ChatView />);
+
+    expect(screen.getByRole('status')).toBeEmptyDOMElement();
+  });
+
   it('shows a permission request with its whole input and sends the answer', async () => {
     vi.mocked(api.answerPermission).mockResolvedValue(undefined);
     const input = { file_path: '/work/app/bye.txt', content: 'bye' };

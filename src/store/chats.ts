@@ -1,5 +1,5 @@
 import { create } from 'zustand';
-import type { Block, Chat, Effort, Message, MessageImage, MessageDocument, PermissionMode, PermissionRequest, StreamChunk } from '../lib/types';
+import type { Block, Chat, Effort, McpServerStatus, Message, MessageImage, MessageDocument, PermissionMode, PermissionRequest, StreamChunk } from '../lib/types';
 import * as api from '../lib/tauri';
 
 interface ChatsState {
@@ -13,6 +13,8 @@ interface ChatsState {
   streamingChatId: string | null;
   // Tool calls of the running turn that wait for Allow or Deny.
   permissions: PermissionRequest[];
+  // Chat id to the MCP servers its last turn started. Kept while the next turn starts them again.
+  mcpServers: Record<string, McpServerStatus[]>;
   error: string | null;
 
   loadChats: (projectId?: string) => Promise<void>;
@@ -61,6 +63,7 @@ export const useChatsStore = create<ChatsState>((set, get) => ({
   streamingBlocks: [],
   streamingChatId: null,
   permissions: [],
+  mcpServers: {},
   error: null,
 
   loadChats: async (projectId) => {
@@ -179,6 +182,7 @@ export const useChatsStore = create<ChatsState>((set, get) => ({
     set((state) => {
       if (chunk.chat_id !== state.streamingChatId) return state;
       if (chunk.kind === 'permission') return { permissions: [...state.permissions, chunk] };
+      if (chunk.kind === 'mcp_servers') return { mcpServers: { ...state.mcpServers, [chunk.chat_id]: chunk.servers } };
       return {
         streamingBlocks: applyChunk(state.streamingBlocks, chunk),
         // A result means the call was settled, whoever answered.

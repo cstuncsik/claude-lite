@@ -57,6 +57,12 @@ describe('applyChunk', () => {
       { type: 'thinking', text: 'more' },
     ]);
   });
+
+  it('leaves the turn alone when the server list arrives', () => {
+    const blocks: Block[] = [{ type: 'text', text: 'Hi' }];
+
+    expect(applyChunk(blocks, { chat_id: 'c1', kind: 'mcp_servers', servers: [] })).toBe(blocks);
+  });
 });
 
 describe('useChatsStore', () => {
@@ -129,6 +135,17 @@ describe('useChatsStore', () => {
       { type: 'tool', id: 't1', name: 'Read', input: { file_path: 'a' }, result: 'kumquat', is_error: false },
       { type: 'text', text: 'Done' },
     ]);
+  });
+
+  it('keeps the MCP servers the running chat reported', () => {
+    useChatsStore.setState({ streamingChatId: 'c1' });
+    const { handleStreamChunk } = useChatsStore.getState();
+    const servers = [{ name: 'echo', status: 'connected' }, { name: 'broken', status: 'failed' }];
+
+    handleStreamChunk({ chat_id: 'c1', kind: 'mcp_servers', servers });
+    handleStreamChunk({ chat_id: 'other', kind: 'mcp_servers', servers: [{ name: 'x', status: 'failed' }] });
+
+    expect(useChatsStore.getState().mcpServers).toEqual({ c1: servers });
   });
 
   it('a permission request waits until it is answered, and the answer goes to the running chat', async () => {
@@ -214,6 +231,22 @@ describe('useChatsStore', () => {
     await useChatsStore.getState().sendMessage('hello', undefined, 'sonnet', [], 'high', []);
 
     expect(api.sendMessage).toHaveBeenCalledWith('c1', 'hello', undefined, 'sonnet', [], 'high', []);
+  });
+
+  it('sendMessage keeps the last MCP server list until the new turn reports its own', async () => {
+    const broken = [{ name: 'broken', status: 'failed' }];
+    useChatsStore.setState({ currentChat: makeChat({ id: 'c1', title: 'Named' }), mcpServers: { c1: broken } });
+    let whileRunning = useChatsStore.getState();
+    vi.mocked(api.sendMessage).mockImplementation(async () => {
+      whileRunning = useChatsStore.getState();
+      useChatsStore.getState().handleStreamChunk({ chat_id: 'c1', kind: 'mcp_servers', servers: [] });
+      return { id: 'm2', chat_id: 'c1', role: 'assistant', content: 'hey', created_at: '' };
+    });
+
+    await useChatsStore.getState().sendMessage('hello');
+
+    expect(whileRunning.mcpServers).toEqual({ c1: broken });
+    expect(useChatsStore.getState().mcpServers).toEqual({ c1: [] });
   });
 
   it('sendMessage titles a new chat after its first exchange', async () => {

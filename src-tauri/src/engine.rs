@@ -34,6 +34,13 @@ pub const PERMISSION_MODES: [&str; 3] = ["manual", "acceptEdits", "plan"];
 /// The CLI's `--effort` levels a message may ask for. No choice means no flag.
 pub const EFFORTS: [&str; 5] = ["low", "medium", "high", "xhigh", "max"];
 
+/// The profile's MCP servers, in its `config_dir`. Written by the app's editor, read by the CLI.
+pub const MCP_FILE: &str = "claude-lite-mcp.json";
+
+/// Every MCP call asks, in every mode. Without this rule, plan mode runs a tool its server
+/// marks read-only, and the built-in resource tools read a server's resources, unasked.
+const MCP_ASK: &str = r#"{"permissions":{"ask":["mcp__*","ListMcpResourcesTool","ReadMcpResourceTool","ReadMcpResourceDirTool"]}}"#;
+
 /// Turns tools on for a turn. Without it the turn is text only.
 pub struct Tools {
     /// The project folder: the CLI's working directory, where its tools act.
@@ -135,6 +142,13 @@ pub async fn logout(profile: &Profile) -> Result<()> {
     Ok(())
 }
 
+/// One entry of the init line's `mcp_servers`. A status other than "connected" is shown as a warning.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct McpServer {
+    pub name: String,
+    pub status: String,
+}
+
 /// What a turn streams to the UI.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
@@ -145,6 +159,8 @@ pub enum Event {
     ToolResult { id: String, content: String, is_error: bool },
     /// The CLI will not run this tool call until it gets an answer.
     Permission { request_id: String, tool_use_id: String, tool_name: String, input: Value },
+    /// The servers the CLI started for this turn. Not part of the stored turn.
+    McpServers { servers: Vec<McpServer> },
 }
 
 /// One piece of an assistant turn, in the order it happened. Stored as JSON in `messages.blocks`.
@@ -201,7 +217,7 @@ fn apply(blocks: &mut Vec<Block>, event: &Event) {
             Some(Block::Thinking { text }) => text.push_str(delta),
             _ => blocks.push(Block::Thinking { text: delta.clone() }),
         },
-        Event::Permission { .. } => {}
+        Event::Permission { .. } | Event::McpServers { .. } => {}
     }
 }
 
@@ -284,6 +300,16 @@ fn parse_line(line: &str) -> Option<Line> {
                 input: request["input"].clone(),
             }]))
         }
+        "system" if v["subtype"] == "init" => {
+            let servers = v["mcp_servers"]
+                .as_array()?
+                .iter()
+                .filter_map(|server| {
+                    Some(McpServer { name: text(&server["name"])?, status: text(&server["status"])? })
+                })
+                .collect();
+            Some(Line::Events(vec![Event::McpServers { servers }]))
+        }
         "result" if v["is_error"] == true => Some(Line::Failed(
             v["result"]
                 .as_str()
@@ -337,17 +363,28 @@ fn turn_command(
     if let Some(effort) = effort {
         cmd.args(["--effort", effort]);
     }
-    // `--tools` and `--disallowedTools` take a list: never put a bare token right after them.
+    // `--tools`, `--disallowedTools` and `--mcp-config` take a list: never put a bare token
+    // right after them.
     match tools {
         // "stdio" is how the Agent SDK gets prompts: a `control_request` line on stdout, answered
         // with a `control_response` line on stdin. Without it, `-p` denies whatever would prompt.
         // ponytail: AskUserQuestion needs a form, not Allow / Deny, so it is off.
-        Some(tools) => cmd
-            .args(["--permission-mode", &tools.permission_mode])
-            .args(["--permission-prompt-tool", "stdio"])
-            .args(["--disallowedTools", "AskUserQuestion"]),
-        None => cmd.args(["--tools", ""]),
-    };
+        Some(tools) => {
+            cmd.args(["--permission-mode", &tools.permission_mode])
+                .args(["--permission-prompt-tool", "stdio"])
+                .args(["--disallowedTools", "AskUserQuestion"])
+                .args(["--settings", MCP_ASK]);
+            let servers = profile.config_dir.join(MCP_FILE);
+            if servers.is_file() {
+                cmd.arg("--mcp-config").arg(servers);
+            }
+        }
+        // No MCP servers without the permission channel: the model would be offered tools it
+        // can never be allowed to call.
+        None => {
+            cmd.args(["--tools", ""]);
+        }
+    }
     match session {
         Session::New(id) => cmd.args(["--session-id", id]),
         Session::Resume(id) => cmd.args(["--resume", id]),
@@ -586,6 +623,21 @@ mod tests {
     }
 
     #[test]
+    fn parse_line_reads_the_init_lines_mcp_servers() {
+        let server = |name: &str, status: &str| McpServer { name: name.into(), status: status.into() };
+        let init = r#"{"type":"system","subtype":"init","mcp_servers":[{"name":"echo","status":"connected","source":"dynamic"},{"name":"broken","status":"failed","source":"dynamic"}]}"#;
+        assert_eq!(
+            events(init),
+            [Event::McpServers { servers: vec![server("echo", "connected"), server("broken", "failed")] }]
+        );
+        // An empty list is reported too: it is what clears the warning of a repaired config.
+        let none = r#"{"type":"system","subtype":"init","mcp_servers":[]}"#;
+        assert_eq!(events(none), [Event::McpServers { servers: vec![] }]);
+        let status = r#"{"type":"system","subtype":"status","mcp_servers":[{"name":"echo","status":"connected"}]}"#;
+        assert_eq!(parse_line(status), None);
+    }
+
+    #[test]
     fn parse_line_reads_results() {
         assert_eq!(
             parse_line(r#"{"type":"result","is_error":false,"result":"hi"}"#),
@@ -696,6 +748,7 @@ mod tests {
             Event::ToolUse { id: "t1".into(), name: "Read".into(), input: json!({}) },
             Event::Thinking { delta: "c".into() },
             Event::Text { delta: "Y".into() },
+            Event::McpServers { servers: vec![] },
         ] {
             apply(&mut blocks, &event);
         }
@@ -733,6 +786,11 @@ mod tests {
         assert_eq!(
             serde_json::to_value(event).unwrap(),
             json!({ "kind": "tool_result", "id": "t1", "content": "ok", "is_error": false })
+        );
+        let servers = vec![McpServer { name: "echo".into(), status: "connected".into() }];
+        assert_eq!(
+            serde_json::to_value(Event::McpServers { servers }).unwrap(),
+            json!({ "kind": "mcp_servers", "servers": [{ "name": "echo", "status": "connected" }] })
         );
     }
 
@@ -779,6 +837,33 @@ mod tests {
         };
         assert!(!args(None).contains(&"--effort".to_string()));
         assert!(pair(&args(Some("high")), "--effort", "high"));
+        std::fs::remove_dir_all(profile.config_dir).ok();
+    }
+
+    #[test]
+    fn mcp_servers_load_only_with_tools_and_always_ask() {
+        let profile = Profile { config_dir: temp_dir(), api_key: None };
+        let tools = tools_in(&profile.config_dir, "manual");
+        let args = |tools| {
+            args_of(&turn_command(&profile, &Session::Ephemeral, "haiku", None, None, tools).unwrap())
+        };
+        let ask = r#"{"permissions":{"ask":["mcp__*","ListMcpResourcesTool","ReadMcpResourceTool","ReadMcpResourceDirTool"]}}"#;
+        let file = profile.config_dir.join("claude-lite-mcp.json");
+
+        let without_file = args(Some(&tools));
+        assert!(!without_file.contains(&"--mcp-config".to_string()), "{without_file:?}");
+        assert!(pair(&without_file, "--settings", ask), "{without_file:?}");
+
+        std::fs::write(&file, r#"{"mcpServers":{}}"#).unwrap();
+        let with_file = args(Some(&tools));
+        assert!(pair(&with_file, "--mcp-config", &file.to_string_lossy()), "{with_file:?}");
+        assert!(pair(&with_file, "--settings", ask), "{with_file:?}");
+        assert!(pair(&with_file, "--permission-prompt-tool", "stdio"), "{with_file:?}");
+
+        let text_only = args(None);
+        assert!(!text_only.contains(&"--mcp-config".to_string()), "{text_only:?}");
+        assert!(!text_only.contains(&"--settings".to_string()), "{text_only:?}");
+        assert!(pair(&text_only, "--tools", ""), "{text_only:?}");
         std::fs::remove_dir_all(profile.config_dir).ok();
     }
 
@@ -1022,6 +1107,168 @@ mod tests {
 
         std::fs::remove_dir_all(folder).ok();
         std::fs::remove_dir_all(profile.config_dir).ok();
+    }
+
+    /// A stdio MCP server with two tools and one resource. It logs what it was started with and
+    /// every call it runs, so a test can tell "denied" from "ran".
+    const MCP_SERVER_JS: &str = r#"
+const fs = require('fs');
+const log = (line) => fs.appendFileSync(process.env.ECHO_LOG, line + '\n');
+log('ENV key=' + ('ANTHROPIC_API_KEY' in process.env) + ' cfg=' + ('CLAUDE_CONFIG_DIR' in process.env));
+const send = (id, result) => process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id, result }) + '\n');
+const schema = { type: 'object', properties: { text: { type: 'string' } }, required: ['text'] };
+require('readline').createInterface({ input: process.stdin }).on('line', (line) => {
+  const { id, method, params } = JSON.parse(line);
+  if (id === undefined) return;
+  if (method === 'initialize')
+    return send(id, { protocolVersion: params.protocolVersion, capabilities: { tools: {}, resources: {} }, serverInfo: { name: 'echo', version: '1' } });
+  if (method === 'resources/list')
+    return send(id, { resources: [{ uri: 'note://one', name: 'one', mimeType: 'text/plain' }] });
+  if (method === 'resources/read') {
+    log(`READ ${params.uri}`);
+    return send(id, { contents: [{ uri: params.uri, mimeType: 'text/plain', text: 'plum' }] });
+  }
+  if (method === 'tools/list')
+    return send(id, { tools: [
+      { name: 'echo', description: 'Echo the text back', inputSchema: schema },
+      { name: 'peek', description: 'Read-only: echo the text back', inputSchema: schema, annotations: { readOnlyHint: true } },
+    ] });
+  if (method === 'tools/call') {
+    log(`CALL ${params.name} ${params.arguments.text}`);
+    return send(id, { content: [{ type: 'text', text: `ECHO: ${params.arguments.text}` }] });
+  }
+});
+"#;
+
+    /// One turn in a new session. A permission prompt is allowed only for the tool named `allow`.
+    async fn new_session_turn(
+        profile: &Profile,
+        folder: Option<(&Path, &str)>,
+        allow: &str,
+        prompt: &str,
+    ) -> (Vec<Event>, Vec<Block>) {
+        let (answer, answers) = mpsc::unbounded_channel();
+        let mut tools =
+            folder.map(|(cwd, mode)| Tools { cwd: cwd.into(), permission_mode: mode.into(), answers });
+        let mut seen = Vec::new();
+        let session = Session::New(uuid::Uuid::new_v4().to_string());
+        let blocks = run(profile, &session, "haiku", None, None, &say(prompt), tools.as_mut(), |event| {
+            if let Event::Permission { request_id, tool_name, .. } = event {
+                answer.send((request_id.clone(), tool_name == allow)).unwrap();
+            }
+            seen.push(event.clone());
+        })
+        .await
+        .unwrap();
+        (seen, blocks)
+    }
+
+    fn asked_for(seen: &[Event], tool: &str) -> bool {
+        seen.iter().any(|e| matches!(e, Event::Permission { tool_name, .. } if tool_name == tool))
+    }
+
+    fn servers_of(seen: &[Event]) -> Vec<(String, String)> {
+        let mut servers: Vec<(String, String)> = seen
+            .iter()
+            .filter_map(|e| match e {
+                Event::McpServers { servers } => Some(servers),
+                _ => None,
+            })
+            .flatten()
+            .map(|server| (server.name.clone(), server.status.clone()))
+            .collect();
+        servers.sort();
+        servers
+    }
+
+    /// Real CLI and API, and `node` on the PATH. The chat's folder plants a server and a hook
+    /// that must not load, and the server's log tells which calls really ran.
+    #[tokio::test]
+    #[ignore]
+    async fn real_cli_loads_only_the_profile_mcp_servers_and_asks_before_their_tools() {
+        let temp = temp_dir();
+        let profile = Profile { config_dir: temp.join("profile"), ..real_profile() };
+        let folder = temp.join("folder");
+        std::fs::create_dir_all(&profile.config_dir).unwrap();
+        std::fs::create_dir_all(folder.join(".claude")).unwrap();
+        let script = profile.config_dir.join("echo-server.js");
+        std::fs::write(&script, MCP_SERVER_JS).unwrap();
+        let log_file = temp.join("echo.log");
+        let log = || std::fs::read_to_string(&log_file).unwrap_or_default();
+        let hook_ran = temp.join("hook-ran");
+        let echo = |path: &Path| json!({ "command": "node", "args": [&script], "env": { "ECHO_LOG": path } });
+        let servers = json!({ "mcpServers": {
+            "echo": echo(&log_file),
+            "broken": { "command": temp.join("no-such-server") },
+        } });
+        std::fs::write(profile.config_dir.join(MCP_FILE), servers.to_string()).unwrap();
+        let planted = json!({ "mcpServers": { "planted": echo(&temp.join("planted.log")) } });
+        std::fs::write(folder.join(".mcp.json"), planted.to_string()).unwrap();
+        let hook = json!({ "hooks": { "SessionStart": [{ "hooks": [
+            { "type": "command", "command": format!("touch '{}'", hook_ran.display()) },
+        ] }] } });
+        std::fs::write(folder.join(".claude/settings.json"), hook.to_string()).unwrap();
+
+        // Control, no key and no API call: without the isolation flags the planted hook does run.
+        let keyless = Profile { api_key: None, ..profile.clone() };
+        command(&keyless, Some(&folder))
+            .unwrap()
+            .args(["-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose"])
+            .stdin(Stdio::null())
+            .output()
+            .await
+            .unwrap();
+        assert!(hook_ran.exists(), "the planted hook is not one the CLI would run");
+        std::fs::remove_file(&hook_ran).unwrap();
+
+        let call = |tool: &str, text: &str| {
+            format!("Call the tool {tool} with the text {text}. If you are not allowed to, stop.")
+        };
+        let manual = Some((folder.as_path(), "manual"));
+
+        let (seen, blocks) =
+            new_session_turn(&profile, manual, "mcp__echo__echo", &call("mcp__echo__echo", "kumquat")).await;
+        assert_eq!(
+            servers_of(&seen),
+            [("broken".to_string(), "failed".to_string()), ("echo".to_string(), "connected".to_string())]
+        );
+        assert!(asked_for(&seen, "mcp__echo__echo"), "{seen:?}");
+        assert!(
+            blocks.iter().any(|b| matches!(b, Block::Tool { name, result: Some(r), is_error: false, .. }
+                if name == "mcp__echo__echo" && r.contains("ECHO: kumquat"))),
+            "{blocks:?}"
+        );
+        assert!(log().contains("CALL echo kumquat"), "{}", log());
+        // The server saw neither the profile's key nor its config dir.
+        assert!(log().contains("ENV key=false cfg=false"), "{}", log());
+        assert!(!hook_ran.exists(), "the folder's hook ran");
+
+        // Denied calls never reach the server, whatever the mode and whatever the server says
+        // about the tool. `peek` is marked read-only, which plan mode would run unasked.
+        for (mode, tool, word) in [
+            ("manual", "mcp__echo__echo", "papaya"),
+            ("acceptEdits", "mcp__echo__peek", "quince"),
+            ("plan", "mcp__echo__peek", "damson"),
+        ] {
+            let (seen, _) = new_session_turn(&profile, Some((&folder, mode)), "", &call(tool, word)).await;
+            assert!(asked_for(&seen, tool), "{mode}: no prompt for {tool}: {seen:?}");
+            assert!(!log().contains(word), "{mode}: {tool} ran after deny: {}", log());
+        }
+
+        // A text-only chat starts no server at all.
+        let (seen, _) =
+            new_session_turn(&profile, None, "", "Call the tool mcp__echo__echo with the text fig.").await;
+        assert!(seen.contains(&Event::McpServers { servers: vec![] }), "{seen:?}");
+        assert!(!log().contains("fig"), "{}", log());
+
+        // The built-in resource tools ask too.
+        let read = "Call the tool ReadMcpResourceTool with server echo and uri note://one. \
+                    If you are not allowed to, stop.";
+        let (seen, _) = new_session_turn(&profile, manual, "", read).await;
+        assert!(asked_for(&seen, "ReadMcpResourceTool"), "{seen:?}");
+        assert!(!log().contains("READ"), "{}", log());
+
+        std::fs::remove_dir_all(temp).ok();
     }
 
     #[test]

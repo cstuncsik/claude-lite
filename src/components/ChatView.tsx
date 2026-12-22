@@ -194,6 +194,7 @@ export default function ChatView() {
 		streamingBlocks,
 		streamingChatId,
 		permissions,
+		mcpServers,
 		answerPermission,
 		isSending,
 		error,
@@ -206,7 +207,7 @@ export default function ChatView() {
 
 	useEffect(() => {
 		scrollToBottom();
-	}, [messages, streamingBlocks, permissions]);
+	}, [messages, streamingBlocks, permissions, mcpServers]);
 
 	useEffect(() => {
 		// Highlight code blocks
@@ -249,6 +250,9 @@ export default function ChatView() {
 	// The running turn shows only in its own chat. After a failure, what streamed stays up.
 	const streaming =
 		streamingChatId === currentChat.id && (isSending || streamingBlocks.length > 0);
+	const notConnected = (mcpServers[currentChat.id] ?? [])
+		.filter((server) => server.status !== "connected")
+		.map((server) => `${server.name} (${server.status})`);
 
 	return (
 		<div className="relative grid grid-rows-[1fr_auto] min-h-full overflow-y-auto">
@@ -452,6 +456,11 @@ export default function ChatView() {
 							</div>
 						</div>
 					)}
+
+					{/* Always mounted, so the live region announces. Hidden from sight while empty. */}
+					<p role="status" className="px-4 text-xs text-orange-200 break-words empty:sr-only">
+						{notConnected.length > 0 ? `MCP servers: ${notConnected.join(", ")}` : null}
+					</p>
 
 					{error && (
 						<p
