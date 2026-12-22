@@ -2,8 +2,10 @@ use crate::db;
 use crate::engine;
 use crate::error::{AppError, Result};
 use sqlx::SqlitePool;
+use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Mutex;
+use tokio::sync::mpsc;
 
 pub struct AppState {
     pub db: SqlitePool,
@@ -11,6 +13,8 @@ pub struct AppState {
     pub profiles_dir: PathBuf,
     /// Id of the profile the window is showing. Lists and new chats are scoped to it.
     pub active: Mutex<String>,
+    /// Chat id -> where to send the user's answer to a permission prompt, while its turn runs.
+    pub answers: Mutex<HashMap<String, mpsc::UnboundedSender<(String, bool)>>>,
 }
 
 /// Where an API key profile's key lives in the OS keychain.

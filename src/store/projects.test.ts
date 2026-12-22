@@ -5,6 +5,7 @@ vi.mock('../lib/tauri', () => ({
   listProjects: vi.fn(),
   createProject: vi.fn(),
   deleteProject: vi.fn(),
+  pickProjectFolder: vi.fn(),
 }));
 
 import * as api from '../lib/tauri';
@@ -68,5 +69,21 @@ describe('useProjectsStore', () => {
     const s = useProjectsStore.getState();
     expect(s.projects.map((p) => p.id)).toEqual(['y']);
     expect(s.currentProject).toBeNull();
+  });
+
+  it('pickFolder stores the project with its new folder, and a cancelled dialog changes nothing', async () => {
+    const before = makeProject({ id: 'a' });
+    const after = makeProject({ id: 'a', settings_json: '{"folder":"/work/app"}' });
+    useProjectsStore.setState({ projects: [before], currentProject: before });
+
+    vi.mocked(api.pickProjectFolder).mockResolvedValue(null);
+    await useProjectsStore.getState().pickFolder('a');
+    expect(useProjectsStore.getState().projects).toEqual([before]);
+
+    vi.mocked(api.pickProjectFolder).mockResolvedValue(after);
+    await useProjectsStore.getState().pickFolder('a');
+    const s = useProjectsStore.getState();
+    expect(s.projects).toEqual([after]);
+    expect(s.currentProject).toEqual(after);
   });
 });

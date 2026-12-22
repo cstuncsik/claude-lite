@@ -11,6 +11,7 @@ A lightweight desktop client for Claude AI with local data persistence.
 - 💬 Chat with Claude using a Claude subscription login or your own API key
 - 🎭 Separate profiles (personas), each with its own account
 - 📁 Organize chats into projects
+- 🛠️ Tools in a project folder (read, edit, run commands), with a permission prompt before risky ones
 - 💾 Local SQLite storage for all data
 - 🌊 Real-time streaming responses
 - 🎨 Clean, dark-mode interface
@@ -80,6 +81,20 @@ The built application will be in `src-tauri/target/release/bundle/`.
 1. Click the "+" button next to "Projects" in the sidebar
 2. Enter a project name
 3. Chats created while a project is selected will belong to that project
+
+### Tools
+A chat can read files, edit them and run commands when its project has a folder.
+
+1. Select the project and click "Choose a folder to use tools" under its name
+2. Start a new chat in the project. It works in that folder
+3. Tool calls show in the chat, collapsed. Click one to see its input and result
+4. When Claude wants to change a file or run a command, the chat asks: **Allow** or **Deny**
+5. The buttons under the message box set how much the chat asks: **Ask** (the default),
+   **Accept edits** (file edits in the folder run without asking, commands still ask) and
+   **Plan** (read and plan only)
+
+A chat keeps the folder it started in. Changing the project's folder only affects new chats,
+and chats without a project stay text only.
 
 ### Keyboard Shortcuts
 - `Enter` - Send message

@@ -32,19 +32,24 @@ pub async fn init_db(db_path: PathBuf) -> Result<SqlitePool> {
 }
 
 async fn migrate(pool: &SqlitePool) -> Result<()> {
-    // Databases from before profiles lack the column, and SQLite has no ADD COLUMN IF NOT EXISTS.
-    for table in ["projects", "chats"] {
+    // Older databases lack these columns, and SQLite has no ADD COLUMN IF NOT EXISTS.
+    const PROFILE: &str = "TEXT REFERENCES profiles(id) ON DELETE CASCADE";
+    for (table, column, definition) in [
+        ("projects", "profile_id", PROFILE),
+        ("chats", "profile_id", PROFILE),
+        ("chats", "cwd", "TEXT"),
+        ("chats", "permission_mode", "TEXT NOT NULL DEFAULT 'manual'"),
+        ("messages", "blocks", "TEXT"),
+    ] {
         let columns: i64 = sqlx::query_scalar(&format!(
-            "SELECT COUNT(*) FROM pragma_table_info('{table}') WHERE name = 'profile_id'"
+            "SELECT COUNT(*) FROM pragma_table_info('{table}') WHERE name = '{column}'"
         ))
         .fetch_one(pool)
         .await?;
         if columns == 0 {
-            sqlx::query(&format!(
-                "ALTER TABLE {table} ADD COLUMN profile_id TEXT REFERENCES profiles(id) ON DELETE CASCADE"
-            ))
-            .execute(pool)
-            .await?;
+            sqlx::query(&format!("ALTER TABLE {table} ADD COLUMN {column} {definition}"))
+                .execute(pool)
+                .await?;
         }
     }
 
@@ -224,14 +229,23 @@ pub async fn create_chat(
     let id = uuid::Uuid::new_v4().to_string();
     let now = Utc::now().to_rfc3339();
     let title = "New Chat".to_string();
+    // The chat keeps the folder its project has now, whatever the project is pointed at later.
+    let cwd = match &project_id {
+        Some(pid) => {
+            let project = get_project(pool, pid).await?;
+            serde_json::from_str::<ProjectSettings>(&project.settings_json)?.folder
+        }
+        None => None,
+    };
 
     sqlx::query(
-        "INSERT INTO chats (id, profile_id, project_id, title, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)",
+        "INSERT INTO chats (id, profile_id, project_id, title, cwd, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
     )
     .bind(&id)
     .bind(profile_id)
     .bind(&project_id)
     .bind(&title)
+    .bind(&cwd)
     .bind(&now)
     .bind(&now)
     .execute(pool)
@@ -241,6 +255,8 @@ pub async fn create_chat(
         id,
         project_id,
         title,
+        cwd,
+        permission_mode: "manual".to_string(),
         created_at: now.clone(),
         updated_at: now,
     })
@@ -253,14 +269,14 @@ pub async fn list_chats(
 ) -> Result<Vec<Chat>> {
     let chats = if let Some(pid) = project_id {
         sqlx::query_as::<_, Chat>(
-            "SELECT id, project_id, title, created_at, updated_at FROM chats WHERE project_id = ? ORDER BY updated_at DESC",
+            "SELECT id, project_id, title, cwd, permission_mode, created_at, updated_at FROM chats WHERE project_id = ? ORDER BY updated_at DESC",
         )
         .bind(pid)
         .fetch_all(pool)
         .await?
     } else {
         sqlx::query_as::<_, Chat>(
-            "SELECT id, project_id, title, created_at, updated_at FROM chats WHERE project_id IS NULL AND profile_id = ? ORDER BY updated_at DESC",
+            "SELECT id, project_id, title, cwd, permission_mode, created_at, updated_at FROM chats WHERE project_id IS NULL AND profile_id = ? ORDER BY updated_at DESC",
         )
         .bind(profile_id)
         .fetch_all(pool)
@@ -272,7 +288,7 @@ pub async fn list_chats(
 
 pub async fn get_chat(pool: &SqlitePool, chat_id: &str) -> Result<Chat> {
     let chat = sqlx::query_as::<_, Chat>(
-        "SELECT id, project_id, title, created_at, updated_at FROM chats WHERE id = ?",
+        "SELECT id, project_id, title, cwd, permission_mode, created_at, updated_at FROM chats WHERE id = ?",
     )
     .bind(chat_id)
     .fetch_one(pool)
@@ -304,6 +320,16 @@ pub async fn update_chat_title(pool: &SqlitePool, chat_id: &str, title: String) 
     Ok(())
 }
 
+pub async fn set_chat_permission_mode(pool: &SqlitePool, chat_id: &str, mode: &str) -> Result<()> {
+    sqlx::query("UPDATE chats SET permission_mode = ? WHERE id = ?")
+        .bind(mode)
+        .bind(chat_id)
+        .execute(pool)
+        .await?;
+
+    Ok(())
+}
+
 pub async fn delete_chat(pool: &SqlitePool, chat_id: &str) -> Result<()> {
     sqlx::query("DELETE FROM chats WHERE id = ?")
         .bind(chat_id)
@@ -318,7 +344,7 @@ pub async fn create_message(pool: &SqlitePool, message: Message) -> Result<()> {
     let now = Utc::now().to_rfc3339();
 
     sqlx::query(
-        "INSERT INTO messages (id, chat_id, role, content, images, documents, model, extended_thinking, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        "INSERT INTO messages (id, chat_id, role, content, images, documents, model, extended_thinking, blocks, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
     )
     .bind(&message.id)
     .bind(&message.chat_id)
@@ -328,6 +354,7 @@ pub async fn create_message(pool: &SqlitePool, message: Message) -> Result<()> {
     .bind(&message.documents)
     .bind(&message.model)
     .bind(&message.extended_thinking)
+    .bind(&message.blocks)
     .bind(&message.created_at)
     .execute(pool)
     .await?;
@@ -344,7 +371,7 @@ pub async fn create_message(pool: &SqlitePool, message: Message) -> Result<()> {
 
 pub async fn list_messages(pool: &SqlitePool, chat_id: &str) -> Result<Vec<Message>> {
     let messages = sqlx::query_as::<_, Message>(
-        "SELECT id, chat_id, role, content, images, documents, model, extended_thinking, created_at FROM messages WHERE chat_id = ? ORDER BY created_at ASC",
+        "SELECT id, chat_id, role, content, images, documents, model, extended_thinking, blocks, created_at FROM messages WHERE chat_id = ? ORDER BY created_at ASC",
     )
     .bind(chat_id)
     .fetch_all(pool)
@@ -401,6 +428,42 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_chat_keeps_the_folder_its_project_had_when_it_was_created() {
+        let path = temp_db();
+        let pool = init_db(path.clone()).await.unwrap();
+        let profile = &list_profiles(&pool).await.unwrap()[0].id;
+        let project = create_project(&pool, profile, "P".to_string()).await.unwrap();
+        let folder = |folder: &str| ProjectSettings {
+            folder: Some(folder.to_string()),
+            ..Default::default()
+        };
+
+        let before = create_chat(&pool, profile, Some(project.id.clone())).await.unwrap();
+        update_project_settings(&pool, &project.id, folder("/a")).await.unwrap();
+        let in_a = create_chat(&pool, profile, Some(project.id.clone())).await.unwrap();
+        update_project_settings(&pool, &project.id, folder("/b")).await.unwrap();
+        let loose = create_chat(&pool, profile, None).await.unwrap();
+
+        // Read back from the table: a chat's session lives under its folder, so it must not move.
+        assert_eq!(get_chat(&pool, &before.id).await.unwrap().cwd, None);
+        assert_eq!(get_chat(&pool, &in_a.id).await.unwrap().cwd.as_deref(), Some("/a"));
+        assert_eq!(get_chat(&pool, &loose.id).await.unwrap().cwd, None);
+
+        let chat = get_chat(&pool, &in_a.id).await.unwrap();
+        assert_eq!(chat.permission_mode, "manual", "a new chat asks before risky tools");
+        set_chat_permission_mode(&pool, &chat.id, "plan").await.unwrap();
+        assert_eq!(get_chat(&pool, &chat.id).await.unwrap().permission_mode, "plan");
+
+        let mut message = Message::new_assistant(chat.id.clone(), "done".to_string());
+        message.blocks = Some(r#"[{"type":"text","text":"done"}]"#.to_string());
+        create_message(&pool, message.clone()).await.unwrap();
+        assert_eq!(list_messages(&pool, &chat.id).await.unwrap()[0].blocks, message.blocks);
+
+        pool.close().await;
+        std::fs::remove_file(path).ok();
+    }
+
+    #[tokio::test]
     async fn default_profile_adopts_chats_from_before_profiles_existed() {
         let path = temp_db();
         let legacy = SqlitePool::connect(&format!("sqlite:{}?mode=rwc", path.display()))
@@ -422,6 +485,8 @@ mod tests {
         let chats = list_chats(&pool, &default.id, None).await.unwrap();
         assert_eq!(chats.len(), 1);
         assert_eq!(chats[0].id, "old");
+        assert_eq!(chats[0].cwd, None, "an old chat stays text only");
+        assert_eq!(chats[0].permission_mode, "manual");
         pool.close().await;
         std::fs::remove_file(path).ok();
     }

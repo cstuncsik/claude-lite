@@ -1,6 +1,6 @@
 import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
-import type { AuthKind, AuthStatus, Chat, Message, MessageImage, MessageDocument, Profile, Project, ProjectSettings, StreamChunk } from './types';
+import type { AuthKind, AuthStatus, Chat, Message, MessageImage, MessageDocument, PermissionMode, Profile, Project, ProjectSettings, StreamChunk } from './types';
 
 // Profiles
 export const listProfiles = () => invoke<Profile[]>('list_profiles');
@@ -23,6 +23,9 @@ export const getProjectSettings = (projectId: string) =>
 export const updateProjectSettings = (projectId: string, settings: ProjectSettings) =>
   invoke('update_project_settings', { projectId, settings });
 export const deleteProject = (projectId: string) => invoke('delete_project', { projectId });
+// Opens the system folder dialog. Resolves to null when the user cancels.
+export const pickProjectFolder = (projectId: string) =>
+  invoke<Project | null>('pick_project_folder', { projectId });
 
 // Chats
 export const listChats = (projectId?: string) =>
@@ -33,6 +36,10 @@ export const getChat = (chatId: string) => invoke<Chat>('get_chat', { chatId });
 export const updateChatTitle = (chatId: string, title: string) =>
   invoke('update_chat_title', { chatId, title });
 export const deleteChat = (chatId: string) => invoke('delete_chat', { chatId });
+export const setChatPermissionMode = (chatId: string, mode: PermissionMode) =>
+  invoke('set_chat_permission_mode', { chatId, mode });
+export const answerPermission = (chatId: string, requestId: string, allow: boolean) =>
+  invoke('answer_permission', { chatId, requestId, allow });
 
 // Messages
 export const listMessages = (chatId: string) => invoke<Message[]>('list_messages', { chatId });

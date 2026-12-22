@@ -1,14 +1,17 @@
 use crate::db;
 use crate::db::models::{Chat, Message, ProjectSettings};
-use crate::engine::{self, build_content, MessageContent, Session};
-use crate::error::Result;
+use crate::engine::{self, build_content, Block, MessageContent, Session, Tools};
+use crate::error::{AppError, Result};
 use crate::state::AppState;
+use std::path::PathBuf;
 use tauri::{AppHandle, Emitter, State};
+use tokio::sync::mpsc;
 
 #[derive(Clone, serde::Serialize)]
 struct StreamChunk<'a> {
-    delta: &'a str,
-    done: bool,
+    chat_id: &'a str,
+    #[serde(flatten)]
+    event: &'a engine::Event,
 }
 
 #[tauri::command]
@@ -87,6 +90,19 @@ pub async fn send_message(
         .engine_profile(&db::chat_profile_id(&state.db, &chat_id).await?)
         .await?;
 
+    // A chat with a folder gets tools, and works in that folder.
+    let chat = db::get_chat(&state.db, &chat_id).await?;
+    let (answer, answers) = mpsc::unbounded_channel();
+    let mut tools = match chat.cwd.map(PathBuf::from) {
+        Some(cwd) if cwd.is_dir() => Some(Tools { cwd, permission_mode: chat.permission_mode, answers }),
+        Some(cwd) => {
+            return Err(AppError {
+                message: format!("This chat's project folder is missing: {}", cwd.display()),
+            })
+        }
+        None => None,
+    };
+
     // Get settings
     let mut settings = if let Some(pid) = &project_id {
         let project = db::get_project(&state.db, pid).await?;
@@ -124,15 +140,17 @@ pub async fn send_message(
     );
 
     // Stream response from Claude
-    let assistant_content = loop {
+    state.answers.lock().unwrap().insert(chat_id.clone(), answer);
+    let result = loop {
         let result = engine::run(
             &profile,
             &session,
             &settings.model,
             settings.system_prompt.as_deref(),
             &content,
-            |delta| {
-                let _ = app.emit("stream_chunk", StreamChunk { delta, done: false });
+            tools.as_mut(),
+            |event| {
+                let _ = app.emit("stream_chunk", StreamChunk { chat_id: &chat_id, event });
             },
         )
         .await;
@@ -145,16 +163,53 @@ pub async fn send_message(
             {
                 session = Session::New(chat_id.clone());
             }
-            other => break other?,
+            other => break other,
         }
     };
-    let _ = app.emit("stream_chunk", StreamChunk { delta: "", done: true });
+    state.answers.lock().unwrap().remove(&chat_id);
+    let blocks = result?;
 
     // Save assistant message
-    let assistant_message = Message::new_assistant(chat_id.clone(), assistant_content);
+    let mut assistant_message = Message::new_assistant(chat_id.clone(), engine::text_of(&blocks));
+    if blocks.iter().any(|block| matches!(block, Block::Tool { .. })) {
+        assistant_message.blocks = Some(serde_json::to_string(&blocks)?);
+    }
     db::create_message(&state.db, assistant_message.clone()).await?;
 
     Ok(assistant_message)
+}
+
+/// The user's Allow or Deny for a permission prompt of the chat's running turn.
+#[tauri::command]
+pub fn answer_permission(
+    state: State<'_, AppState>,
+    chat_id: String,
+    request_id: String,
+    allow: bool,
+) -> Result<()> {
+    let waiting = state.answers.lock().unwrap();
+    let sent = waiting.get(&chat_id).map(|answer| answer.send((request_id, allow)));
+    match sent {
+        Some(Ok(())) => Ok(()),
+        _ => Err(AppError {
+            message: "This chat is not waiting for a permission answer".to_string(),
+        }),
+    }
+}
+
+#[tauri::command]
+pub async fn set_chat_permission_mode(
+    state: State<'_, AppState>,
+    chat_id: String,
+    mode: String,
+) -> Result<()> {
+    if !engine::PERMISSION_MODES.contains(&mode.as_str()) {
+        return Err(AppError {
+            message: format!("Unknown permission mode: {mode}"),
+        });
+    }
+    db::set_chat_permission_mode(&state.db, &chat_id, &mode).await?;
+    Ok(())
 }
 
 #[tauri::command]
@@ -175,8 +230,9 @@ pub async fn generate_title(
         "haiku",
         None,
         &MessageContent::Text(prompt),
+        None,
         |_| {},
     )
     .await?;
-    Ok(title.trim().to_string())
+    Ok(engine::text_of(&title).trim().to_string())
 }
