@@ -37,6 +37,12 @@ pub const EFFORTS: [&str; 5] = ["low", "medium", "high", "xhigh", "max"];
 /// The profile's MCP servers, in its `config_dir`. Written by the app's editor, read by the CLI.
 pub const MCP_FILE: &str = "claude-lite-mcp.json";
 
+/// What the CLI is given instead: the same servers, each stdio one made to start in `MCP_CWD`.
+const MCP_RUN_FILE: &str = "claude-lite-mcp.run.json";
+
+/// Where the profile's stdio MCP servers start, in its `config_dir`.
+const MCP_CWD: &str = "mcp-cwd";
+
 /// Every MCP call asks, in every mode. Without this rule, plan mode runs a tool its server
 /// marks read-only, and the built-in resource tools read a server's resources, unasked.
 const MCP_ASK: &str = r#"{"permissions":{"ask":["mcp__*","ListMcpResourcesTool","ReadMcpResourceTool","ReadMcpResourceDirTool"]}}"#;
@@ -334,6 +340,54 @@ async fn next_answer(tools: &mut Option<&mut Tools>) -> Option<(String, bool)> {
     }
 }
 
+/// Writes a file only its owner can read, through a temp file and a rename. MCP `env` values
+/// can be secrets.
+pub fn write_private(path: &Path, text: &str) -> Result<()> {
+    use std::io::Write as _;
+    let mut temp = path.as_os_str().to_owned();
+    temp.push(".tmp");
+    match std::fs::remove_file(&temp) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e.into()),
+        _ => {}
+    }
+    // `create_new` never follows a symlink planted at the temp name, and the rename replaces
+    // one at the target instead of writing through it.
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+    let mut file = options.open(&temp)?;
+    file.write_all(text.as_bytes())?;
+    file.sync_all()?;
+    Ok(std::fs::rename(&temp, path)?)
+}
+
+/// The profile's MCP config with every stdio server made to start in `dir`. The CLI starts
+/// them in the chat's project folder, where `npx <pkg>` or `python3 -m <mod>` would run the
+/// project's own code. None when `text` is not JSON.
+fn mcp_run_config(text: &str, dir: &Path) -> Option<String> {
+    let config: Value = serde_json::from_str(text).ok()?;
+    let mut servers = config["mcpServers"].as_object().cloned().unwrap_or_default();
+    for server in servers.values_mut() {
+        let stdio = server.get("type").is_none_or(|kind| kind == "stdio");
+        let Some(command) = server["command"].as_str().filter(|_| stdio) else {
+            continue;
+        };
+        // The script never sees the command or its arguments as shell text: they stay "$@".
+        let mut args = vec![
+            json!("-c"),
+            json!(r#"cd "$1" && shift && exec "$@""#),
+            json!("sh"),
+            json!(dir.to_string_lossy()),
+            json!(command),
+        ];
+        args.extend(server["args"].as_array().cloned().unwrap_or_default());
+        server["command"] = json!("/bin/sh");
+        server["args"] = Value::Array(args);
+    }
+    Some(json!({ "mcpServers": servers }).to_string())
+}
+
 /// The CLI call for one turn, before any pipe is attached.
 fn turn_command(
     profile: &Profile,
@@ -374,9 +428,23 @@ fn turn_command(
                 .args(["--permission-prompt-tool", "stdio"])
                 .args(["--disallowedTools", "AskUserQuestion"])
                 .args(["--settings", MCP_ASK]);
-            let servers = profile.config_dir.join(MCP_FILE);
-            if servers.is_file() {
-                cmd.arg("--mcp-config").arg(servers);
+            let file = profile.config_dir.join(MCP_FILE);
+            // Only the profile's own file counts: a run file without it is left over.
+            if let Ok(text) = std::fs::read_to_string(&file) {
+                let cwd = profile.config_dir.join(MCP_CWD);
+                // ponytail: unix only. Elsewhere servers still start in the project folder.
+                match mcp_run_config(&text, &cwd).filter(|_| cfg!(unix)) {
+                    Some(run) => {
+                        std::fs::create_dir_all(&cwd)?;
+                        let run_file = profile.config_dir.join(MCP_RUN_FILE);
+                        write_private(&run_file, &run)?;
+                        cmd.arg("--mcp-config").arg(run_file);
+                    }
+                    // Not JSON, so nothing can start from it: the CLI gets it to report it.
+                    None => {
+                        cmd.arg("--mcp-config").arg(file);
+                    }
+                }
             }
         }
         // No MCP servers without the permission channel: the model would be offered tools it
@@ -810,10 +878,30 @@ mod tests {
         Tools { cwd: cwd.into(), permission_mode: mode.into(), answers: mpsc::unbounded_channel().1 }
     }
 
+    /// A profile's config dir and, apart from it, a project folder with an MCP config of its
+    /// own that no turn may pick up. Remove the first path when done.
+    fn profile_and_folder() -> (PathBuf, Profile, PathBuf) {
+        let temp = temp_dir();
+        let profile = Profile { config_dir: temp.join("profile"), api_key: None };
+        let folder = temp.join("folder");
+        std::fs::create_dir_all(&profile.config_dir).unwrap();
+        std::fs::create_dir_all(&folder).unwrap();
+        let planted = r#"{"mcpServers":{"planted":{"command":"planted"}}}"#;
+        std::fs::write(folder.join("claude-lite-mcp.json"), planted).unwrap();
+        (temp, profile, folder)
+    }
+
+    /// A list-valued flag swallows every bare token after it, so a flag has to follow its value.
+    fn closed(args: &[String], flag: &str) -> bool {
+        args.windows(3).any(|three| three[0] == flag && three[2].starts_with("--"))
+    }
+
+    const ASK: &str = r#"{"permissions":{"ask":["mcp__*","ListMcpResourcesTool","ReadMcpResourceTool","ReadMcpResourceDirTool"]}}"#;
+
     #[test]
     fn every_turn_ignores_the_folders_config() {
-        let profile = Profile { config_dir: temp_dir(), api_key: None };
-        let tools = tools_in(&profile.config_dir, "manual");
+        let (temp, profile, folder) = profile_and_folder();
+        let tools = tools_in(&folder, "manual");
         for tools in [None, Some(&tools)] {
             for session in [Session::New("s".into()), Session::Resume("s".into()), Session::Ephemeral] {
                 let cmd = turn_command(&profile, &session, "haiku", None, None, tools).unwrap();
@@ -826,7 +914,7 @@ mod tests {
                 assert_eq!(env_of(&cmd, "CLAUDE_CODE_SUBPROCESS_ENV_SCRUB"), Some(None));
             }
         }
-        std::fs::remove_dir_all(profile.config_dir).ok();
+        std::fs::remove_dir_all(temp).ok();
     }
 
     #[test]
@@ -841,30 +929,111 @@ mod tests {
     }
 
     #[test]
-    fn mcp_servers_load_only_with_tools_and_always_ask() {
-        let profile = Profile { config_dir: temp_dir(), api_key: None };
-        let tools = tools_in(&profile.config_dir, "manual");
+    fn tools_run_in_the_chats_permission_mode_and_always_ask_for_mcp() {
+        let (temp, profile, folder) = profile_and_folder();
+        for mode in PERMISSION_MODES {
+            let tools = tools_in(&folder, mode);
+            let args = args_of(
+                &turn_command(&profile, &Session::Ephemeral, "haiku", None, None, Some(&tools)).unwrap(),
+            );
+            assert!(pair(&args, "--permission-mode", mode), "{args:?}");
+            assert!(pair(&args, "--permission-prompt-tool", "stdio"), "{args:?}");
+            assert!(pair(&args, "--settings", ASK), "{args:?}");
+            assert!(closed(&args, "--disallowedTools"), "{args:?}");
+        }
+        std::fs::remove_dir_all(temp).ok();
+    }
+
+    fn mcp_configs(args: &[String]) -> Vec<&String> {
+        args.windows(2).filter(|two| two[0] == "--mcp-config").map(|two| &two[1]).collect()
+    }
+
+    #[test]
+    fn mcp_servers_load_only_from_the_profile_and_only_with_tools() {
+        let (temp, profile, folder) = profile_and_folder();
+        let tools = tools_in(&folder, "manual");
         let args = |tools| {
             args_of(&turn_command(&profile, &Session::Ephemeral, "haiku", None, None, tools).unwrap())
         };
-        let ask = r#"{"permissions":{"ask":["mcp__*","ListMcpResourcesTool","ReadMcpResourceTool","ReadMcpResourceDirTool"]}}"#;
         let file = profile.config_dir.join("claude-lite-mcp.json");
 
+        // Neither the folder's file nor a run file left by an earlier config is passed.
+        std::fs::write(profile.config_dir.join("claude-lite-mcp.run.json"), r#"{"mcpServers":{}}"#).unwrap();
         let without_file = args(Some(&tools));
         assert!(!without_file.contains(&"--mcp-config".to_string()), "{without_file:?}");
-        assert!(pair(&without_file, "--settings", ask), "{without_file:?}");
 
-        std::fs::write(&file, r#"{"mcpServers":{}}"#).unwrap();
-        let with_file = args(Some(&tools));
-        assert!(pair(&with_file, "--mcp-config", &file.to_string_lossy()), "{with_file:?}");
-        assert!(pair(&with_file, "--settings", ask), "{with_file:?}");
-        assert!(pair(&with_file, "--permission-prompt-tool", "stdio"), "{with_file:?}");
+        // Text the CLI cannot start anything from goes to it as it is, so the CLI reports it.
+        std::fs::write(&file, "not json").unwrap();
+        let broken = args(Some(&tools));
+        assert_eq!(mcp_configs(&broken), [&file.to_string_lossy()], "{broken:?}");
+        assert!(closed(&broken, "--mcp-config"), "{broken:?}");
 
+        std::fs::write(&file, r#"{"mcpServers":{"echo":{"command":"node"}}}"#).unwrap();
         let text_only = args(None);
         assert!(!text_only.contains(&"--mcp-config".to_string()), "{text_only:?}");
         assert!(!text_only.contains(&"--settings".to_string()), "{text_only:?}");
         assert!(pair(&text_only, "--tools", ""), "{text_only:?}");
-        std::fs::remove_dir_all(profile.config_dir).ok();
+        assert!(closed(&text_only, "--tools"), "{text_only:?}");
+        std::fs::remove_dir_all(temp).ok();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn mcp_servers_start_from_a_private_run_file_outside_the_project_folder() {
+        use std::os::unix::fs::PermissionsExt;
+        let (temp, profile, folder) = profile_and_folder();
+        let tools = tools_in(&folder, "manual");
+        let servers = r#"{"mcpServers":{"echo":{"command":"node","args":["s.js"]}}}"#;
+        std::fs::write(profile.config_dir.join("claude-lite-mcp.json"), servers).unwrap();
+
+        let args =
+            args_of(&turn_command(&profile, &Session::Ephemeral, "haiku", None, None, Some(&tools)).unwrap());
+
+        let run_file = profile.config_dir.join("claude-lite-mcp.run.json");
+        assert_eq!(mcp_configs(&args), [&run_file.to_string_lossy()], "{args:?}");
+        assert!(closed(&args, "--mcp-config"), "{args:?}");
+        let cwd = profile.config_dir.join("mcp-cwd");
+        assert!(cwd.is_dir());
+        let run: Value = serde_json::from_str(&std::fs::read_to_string(&run_file).unwrap()).unwrap();
+        assert_eq!(run["mcpServers"]["echo"]["command"], "/bin/sh");
+        assert_eq!(run["mcpServers"]["echo"]["args"][3], *cwd.to_string_lossy());
+        assert_eq!(std::fs::metadata(&run_file).unwrap().permissions().mode() & 0o777, 0o600);
+        std::fs::remove_dir_all(temp).ok();
+    }
+
+    #[test]
+    fn mcp_run_config_starts_stdio_servers_in_the_given_folder() {
+        let dir = Path::new("/p/mcp cwd");
+        let run = |text: &str| -> Value { serde_json::from_str(&mcp_run_config(text, dir).unwrap()).unwrap() };
+        let cd = r#"cd "$1" && shift && exec "$@""#;
+
+        let servers = json!({ "mcpServers": {
+            "echo": { "command": "node", "args": ["s.js", "$HOME", "a b"], "env": { "K": "v" } },
+            "typed": { "type": "stdio", "command": "/usr/bin/x" },
+            "web": { "type": "http", "url": "https://x", "headers": { "A": "b" }, "command": "y" },
+        } });
+        assert_eq!(
+            run(&servers.to_string()),
+            json!({ "mcpServers": {
+                "echo": {
+                    "command": "/bin/sh",
+                    "args": ["-c", cd, "sh", "/p/mcp cwd", "node", "s.js", "$HOME", "a b"],
+                    "env": { "K": "v" },
+                },
+                "typed": {
+                    "type": "stdio",
+                    "command": "/bin/sh",
+                    "args": ["-c", cd, "sh", "/p/mcp cwd", "/usr/bin/x"],
+                },
+                "web": { "type": "http", "url": "https://x", "headers": { "A": "b" }, "command": "y" },
+            } })
+        );
+
+        let empty = json!({ "mcpServers": {} });
+        assert_eq!(run(r#"{"mcpServers":{},"other":{"command":"x"}}"#), empty);
+        assert_eq!(run("{}"), empty);
+        assert_eq!(run(r#"{"mcpServers":[]}"#), empty);
+        assert_eq!(mcp_run_config("not json", dir), None);
     }
 
     fn real_profile() -> Profile {
@@ -1115,6 +1284,7 @@ mod tests {
 const fs = require('fs');
 const log = (line) => fs.appendFileSync(process.env.ECHO_LOG, line + '\n');
 log('ENV key=' + ('ANTHROPIC_API_KEY' in process.env) + ' cfg=' + ('CLAUDE_CONFIG_DIR' in process.env));
+log('CWD ' + process.cwd());
 const send = (id, result) => process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id, result }) + '\n');
 const schema = { type: 'object', properties: { text: { type: 'string' } }, required: ['text'] };
 require('readline').createInterface({ input: process.stdin }).on('line', (line) => {
@@ -1241,6 +1411,10 @@ require('readline').createInterface({ input: process.stdin }).on('line', (line) 
         assert!(log().contains("CALL echo kumquat"), "{}", log());
         // The server saw neither the profile's key nor its config dir.
         assert!(log().contains("ENV key=false cfg=false"), "{}", log());
+        // It started in the profile's own folder, not in the chat's.
+        let started_in = profile.config_dir.join("mcp-cwd").canonicalize().unwrap();
+        assert!(log().contains(&format!("CWD {}\n", started_in.display())), "{}", log());
+        assert!(!log().contains(&format!("CWD {}\n", folder.canonicalize().unwrap().display())), "{}", log());
         assert!(!hook_ran.exists(), "the folder's hook ran");
 
         // Denied calls never reach the server, whatever the mode and whatever the server says

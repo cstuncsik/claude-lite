@@ -180,8 +180,8 @@ export default function ProfileSwitcher() {
               <p>
                 Each server is a command the CLI runs on this machine, started again for every message.
                 Use full paths, also in arguments: an app opened from Finder has a short PATH, and
-                relative paths resolve against the chat's project folder. Servers load only in chats
-                that have a project folder.
+                servers start in an app folder, not in the chat's project folder. Servers load only
+                in chats that have a project folder.
               </p>
               <textarea
                 aria-label="MCP servers JSON"

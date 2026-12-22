@@ -77,8 +77,10 @@ edit the JSON and save. It is the standard shape:
   user can read it.
 - Each server is a command the `claude` CLI runs on your machine, and it is started again for
   every message. A slow or hung server delays every reply in that profile's folder chats.
-- Use full paths, or set `PATH` in `env`: an app opened from Finder has a short `PATH`. Relative
-  paths in arguments resolve against the chat's project folder, and a relative `command` is refused.
+- Use full paths, or set `PATH` in `env`: an app opened from Finder has a short `PATH`. On macOS
+  and Linux servers start in an app folder (`mcp-cwd` in the profile's config directory), not in
+  the chat's project folder, so relative paths in arguments do not point into the project. A
+  relative `command` and a `headersHelper` are refused.
 - Servers load only in chats that have a project folder.
 - A server's tools and resources ask **Allow** or **Deny** like the built-in tools, in every
   mode, **Accept edits** and **Plan** included.

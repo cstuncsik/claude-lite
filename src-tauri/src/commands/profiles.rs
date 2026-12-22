@@ -4,7 +4,6 @@ use crate::engine;
 use crate::error::{AppError, Result};
 use crate::state::{api_key_entry, AppState};
 use serde_json::{json, Value};
-use std::io::Write;
 use std::path::Path;
 use tauri::State;
 
@@ -145,6 +144,10 @@ fn validate_mcp_config(text: &str) -> Result<()> {
         let Some(server) = server.as_object() else {
             return refuse("must be an object");
         };
+        // A command line the CLI would run, from the chat's project folder.
+        if server.contains_key("headersHelper") {
+            return refuse("\"headersHelper\" is not supported");
+        }
         let string = |key: &str| server.get(key).and_then(Value::as_str).unwrap_or_default();
         let kind = match server.get("type") {
             None => "stdio",
@@ -157,8 +160,8 @@ fn validate_mcp_config(text: &str) -> Result<()> {
                 if command.is_empty() {
                     return refuse("needs a \"command\"");
                 }
-                // The CLI starts servers in the chat's project folder, so a relative command
-                // would run whatever that project ships.
+                // Servers start in an app folder, not in the project folder: a relative
+                // command would find nothing there.
                 if command.contains(std::path::is_separator) && !Path::new(command).is_absolute() {
                     return refuse("command must be a program name or a full path");
                 }
@@ -200,21 +203,7 @@ fn read_mcp_config(config_dir: &Path) -> Result<String> {
 fn write_mcp_config(config_dir: &Path, text: &str) -> Result<()> {
     validate_mcp_config(text)?;
     std::fs::create_dir_all(config_dir)?;
-    let file = config_dir.join(engine::MCP_FILE);
-    let temp = config_dir.join(format!("{}.tmp", engine::MCP_FILE));
-    match std::fs::remove_file(&temp) {
-        Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e.into()),
-        _ => {}
-    }
-    // `create_new` never follows a symlink planted at the temp name, and the rename replaces
-    // one at the target instead of writing through it.
-    let mut options = std::fs::OpenOptions::new();
-    options.write(true).create_new(true);
-    // Server `env` values can be secrets: only the owner may read the file.
-    #[cfg(unix)]
-    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
-    options.open(&temp)?.write_all(text.as_bytes())?;
-    Ok(std::fs::rename(&temp, &file)?)
+    engine::write_private(&config_dir.join(engine::MCP_FILE), text)
 }
 
 /// The profile's MCP servers as JSON text, for the editor.
@@ -333,10 +322,21 @@ mod tests {
     }
 
     #[test]
-    fn refuses_a_command_relative_to_the_project_folder() {
+    fn refuses_a_relative_command() {
         for command in ["./s3cret-value", "bin/s3cret-value"] {
             let message = refusal(&with_server("a", &format!(r#"{{"command":"{command}"}}"#)));
             assert_eq!(message, r#"Server "a": command must be a program name or a full path"#);
+        }
+    }
+
+    #[test]
+    fn refuses_a_headers_helper_on_any_server() {
+        for server in [
+            r#"{"type":"http","url":"https://s3cret-value","headersHelper":"s3cret-value"}"#,
+            r#"{"command":"s3cret-value","headersHelper":"s3cret-value"}"#,
+        ] {
+            let message = refusal(&with_server("a", server));
+            assert_eq!(message, r#"Server "a": "headersHelper" is not supported"#, "{server}");
         }
     }
 
