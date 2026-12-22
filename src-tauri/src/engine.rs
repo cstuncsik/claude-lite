@@ -41,10 +41,12 @@ pub struct Tools {
 }
 
 /// Inherited from the launching shell, any of these would outrank the profile's own login.
-const AUTH_ENV: [&str; 7] = [
+const AUTH_ENV: [&str; 9] = [
     "ANTHROPIC_API_KEY",
     "ANTHROPIC_AUTH_TOKEN",
     "CLAUDE_CODE_OAUTH_TOKEN",
+    "CLAUDE_CODE_API_KEY_FILE_DESCRIPTOR",
+    "CLAUDE_CODE_OAUTH_TOKEN_FILE_DESCRIPTOR",
     "ANTHROPIC_PROFILE",
     "CLAUDE_CODE_USE_BEDROCK",
     "CLAUDE_CODE_USE_VERTEX",
@@ -288,23 +290,30 @@ async fn next_answer(tools: &mut Option<&mut Tools>) -> Option<(String, bool)> {
     }
 }
 
-/// Run one turn and return what the assistant said and did. `on_event` gets each piece as it
-/// streams. With `tools` the CLI works in the project folder and asks before risky tool calls;
-/// without, it can only talk.
-pub async fn run(
+/// The CLI call for one turn, before any pipe is attached.
+fn turn_command(
     profile: &Profile,
     session: &Session,
     model: &str,
     system_prompt: Option<&str>,
-    content: &MessageContent,
-    mut tools: Option<&mut Tools>,
-    mut on_event: impl FnMut(&Event),
-) -> Result<Vec<Block>> {
-    let mut cmd = command(profile, tools.as_deref().map(|tools| tools.cwd.as_path()))?;
+    tools: Option<&Tools>,
+) -> Result<Command> {
+    let mut cmd = command(profile, tools.map(|tools| tools.cwd.as_path()))?;
+    // Second lock on "only the user's servers": keeps the account's claude.ai connectors out.
+    cmd.env("ENABLE_CLAUDEAI_MCP_SERVERS", "false")
+        // Stdio MCP servers do not get the profile's key or config dir in their environment.
+        .env("CLAUDE_CODE_MCP_ALLOWLIST_ENV", "1")
+        // Inherited from the launching shell, this would force the permission mode to default.
+        .env_remove("CLAUDE_CODE_SUBPROCESS_ENV_SCRUB");
     cmd.args(["-p", "--input-format", "stream-json", "--output-format", "stream-json"])
         .args(["--verbose", "--include-partial-messages"])
-        .args(["--model", model]);
-    match tools.as_deref() {
+        .args(["--model", model])
+        // Under -p the CLI starts the folder's `.mcp.json` servers and runs the hooks, env and
+        // apiKeyHelper of its `.claude/settings.json` without asking. The chat's folder is not trusted.
+        .arg("--strict-mcp-config")
+        .args(["--setting-sources", "user"]);
+    // `--tools` and `--disallowedTools` take a list: never put a bare token right after them.
+    match tools {
         // "stdio" is how the Agent SDK gets prompts: a `control_request` line on stdout, answered
         // with a `control_response` line on stdin. Without it, `-p` denies whatever would prompt.
         // ponytail: AskUserQuestion needs a form, not Allow / Deny, so it is off.
@@ -322,6 +331,22 @@ pub async fn run(
     if let Some(prompt) = system_prompt {
         cmd.args(["--system-prompt", prompt]);
     }
+    Ok(cmd)
+}
+
+/// Run one turn and return what the assistant said and did. `on_event` gets each piece as it
+/// streams. With `tools` the CLI works in the project folder and asks before risky tool calls;
+/// without, it can only talk.
+pub async fn run(
+    profile: &Profile,
+    session: &Session,
+    model: &str,
+    system_prompt: Option<&str>,
+    content: &MessageContent,
+    mut tools: Option<&mut Tools>,
+    mut on_event: impl FnMut(&Event),
+) -> Result<Vec<Block>> {
+    let mut cmd = turn_command(profile, session, model, system_prompt, tools.as_deref())?;
 
     let mut child = cmd
         .stdin(Stdio::piped())
@@ -632,6 +657,40 @@ mod tests {
         );
     }
 
+    fn args_of(cmd: &Command) -> Vec<String> {
+        cmd.as_std().get_args().map(|arg| arg.to_string_lossy().into_owned()).collect()
+    }
+
+    fn pair(args: &[String], flag: &str, value: &str) -> bool {
+        args.windows(2).any(|two| two[0] == flag && two[1] == value)
+    }
+
+    fn temp_dir() -> PathBuf {
+        std::env::temp_dir().join(format!("claude-lite-test-{}", uuid::Uuid::new_v4()))
+    }
+
+    fn tools_in(cwd: &Path, mode: &str) -> Tools {
+        Tools { cwd: cwd.into(), permission_mode: mode.into(), answers: mpsc::unbounded_channel().1 }
+    }
+
+    #[test]
+    fn every_turn_ignores_the_folders_config() {
+        let profile = Profile { config_dir: temp_dir(), api_key: None };
+        let tools = tools_in(&profile.config_dir, "manual");
+        for tools in [None, Some(&tools)] {
+            for session in [Session::New("s".into()), Session::Resume("s".into()), Session::Ephemeral] {
+                let cmd = turn_command(&profile, &session, "haiku", None, tools).unwrap();
+                let args = args_of(&cmd);
+                assert!(args.contains(&"--strict-mcp-config".to_string()), "{args:?}");
+                assert!(pair(&args, "--setting-sources", "user"), "{args:?}");
+                assert_eq!(env_of(&cmd, "ENABLE_CLAUDEAI_MCP_SERVERS"), Some(Some("false".into())));
+                assert_eq!(env_of(&cmd, "CLAUDE_CODE_MCP_ALLOWLIST_ENV"), Some(Some("1".into())));
+                assert_eq!(env_of(&cmd, "CLAUDE_CODE_SUBPROCESS_ENV_SCRUB"), Some(None));
+            }
+        }
+        std::fs::remove_dir_all(profile.config_dir).ok();
+    }
+
     fn real_profile() -> Profile {
         Profile {
             config_dir: std::env::temp_dir().join(format!("claude-lite-test-{}", uuid::Uuid::new_v4())),
@@ -710,6 +769,34 @@ mod tests {
         .unwrap_err();
         assert!(missing.message.contains("No conversation found"), "got: {}", missing.message);
 
+        std::fs::remove_dir_all(profile.config_dir).ok();
+    }
+
+    /// Real CLI, no key and no API call: nothing in the turn's argv or env may force the mode.
+    #[tokio::test]
+    #[ignore]
+    async fn real_cli_keeps_the_chosen_permission_mode() {
+        let profile = Profile { config_dir: temp_dir(), api_key: None };
+        for (mode, reported) in PERMISSION_MODES.into_iter().zip(["default", "acceptEdits", "plan"]) {
+            let tools = tools_in(&profile.config_dir, mode);
+            let mut child = turn_command(&profile, &Session::Ephemeral, "haiku", None, Some(&tools))
+                .unwrap()
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped())
+                .spawn()
+                .unwrap();
+            let line = json!({ "type": "user", "message": { "role": "user", "content": "hi" } });
+            send(&mut child.stdin.take().unwrap(), line).await.unwrap();
+            let output = child.wait_with_output().await.unwrap();
+            let stdout = String::from_utf8_lossy(&output.stdout);
+            let init = stdout
+                .lines()
+                .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+                .find(|v| v["type"] == "system" && v["subtype"] == "init")
+                .unwrap_or_else(|| panic!("{mode}: no init line: {stdout}"));
+            assert_eq!(init["permissionMode"], reported, "{mode}");
+        }
         std::fs::remove_dir_all(profile.config_dir).ok();
     }
 
