@@ -30,6 +30,7 @@ pub fn run() {
                     db: pool.clone(),
                     profiles_dir: app_dir.join("profiles"),
                     answers: Default::default(),
+                    deleting: Default::default(),
                 });
                 let profile = db::last_used_profile(&pool, None)
                     .await

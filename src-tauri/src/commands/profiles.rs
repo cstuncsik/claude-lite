@@ -70,22 +70,41 @@ pub async fn set_profile_api_key(
     store_api_key(&profile_id, &api_key)
 }
 
+/// The profile to delete and the one that takes over when its window is the last.
+async fn deletable(pool: &sqlx::SqlitePool, profile_id: &str) -> Result<(Profile, Profile)> {
+    // Looking the id up first also keeps a made-up id out of the path a delete removes.
+    let profile = db::get_profile(pool, profile_id).await?;
+    match db::last_used_profile(pool, Some(profile_id)).await? {
+        Some(other) => Ok((profile, other)),
+        None => Err(AppError {
+            message: "Cannot delete the only profile".to_string(),
+        }),
+    }
+}
+
 /// Removes the profile with its chats, its stored key or login, and its CLI config dir.
 #[tauri::command]
 pub async fn delete_profile(
-    window: WebviewWindow,
+    app: AppHandle,
     state: State<'_, AppState>,
     profile_id: String,
 ) -> Result<()> {
-    // Looking the id up first also keeps a made-up id out of the path removed below.
-    let profile = db::get_profile(&state.db, &profile_id).await?;
-    if windows::profile_of(window.label())? == profile_id {
-        return Err(AppError {
-            message: "Delete this profile from another profile's window".to_string(),
-        });
+    // Two windows deleting their own profiles must not both find the other one still there.
+    let _deleting = state.deleting.lock().await;
+    let (profile, takeover) = deletable(&state.db, &profile_id).await?;
+    // First, so the window's turns end before its config dir goes.
+    windows::close(&app, &state.db, &profile_id, &takeover).await?;
+    let removed = remove_profile(&state, &profile).await;
+    if let Err(e) = &removed {
+        // The window that asked is gone, so nothing else would show this.
+        windows::report(&app, &e.message, false);
     }
+    removed
+}
 
-    let config_dir = state.config_dir(&profile_id);
+async fn remove_profile(state: &AppState, profile: &Profile) -> Result<()> {
+    let profile_id = &profile.id;
+    let config_dir = state.config_dir(profile_id);
     if profile.auth_kind == "subscription" && config_dir.exists() {
         // Best effort: drops the CLI's own keychain entry for this config dir.
         let _ = engine::logout(&engine::Profile {
@@ -94,7 +113,7 @@ pub async fn delete_profile(
         })
         .await;
     }
-    match api_key_entry(&profile_id)?.delete_credential() {
+    match api_key_entry(profile_id)?.delete_credential() {
         Ok(()) | Err(keyring::Error::NoEntry) => {}
         Err(e) => return Err(e.into()),
     }
@@ -102,7 +121,7 @@ pub async fn delete_profile(
         Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e.into()),
         _ => {}
     }
-    Ok(db::delete_profile(&state.db, &profile_id).await?)
+    Ok(db::delete_profile(&state.db, profile_id).await?)
 }
 
 /// The CLI's `auth status` JSON for the profile (`loggedIn`, `authMethod`, account fields).
@@ -266,6 +285,27 @@ mod tests {
 
     fn temp_dir() -> std::path::PathBuf {
         std::env::temp_dir().join(format!("claude-lite-test-{}", uuid::Uuid::new_v4()))
+    }
+
+    #[tokio::test]
+    async fn a_profile_can_be_deleted_only_while_another_one_remains() {
+        let path = temp_dir().with_extension("db");
+        let pool = db::init_db(path.clone()).await.unwrap();
+        let home = db::list_profiles(&pool).await.unwrap().remove(0);
+
+        let message = deletable(&pool, &home.id).await.unwrap_err().message;
+        assert_eq!(message, "Cannot delete the only profile");
+
+        let work = db::create_profile(&pool, "Work", "api_key").await.unwrap();
+        let (profile, takeover) = deletable(&pool, &work.id).await.unwrap();
+        assert_eq!((profile.id, takeover.id), (work.id, home.id));
+
+        // A made-up id never reaches the path that a delete removes.
+        for id in ["nope", "/tmp/x", "../x"] {
+            assert!(deletable(&pool, id).await.is_err(), "{id}");
+        }
+        pool.close().await;
+        std::fs::remove_file(path).ok();
     }
 
     #[test]

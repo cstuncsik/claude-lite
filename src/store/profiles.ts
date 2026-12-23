@@ -76,8 +76,6 @@ export const useProfilesStore = create<ProfilesState>((set, get) => {
 
     remove: (profileId) =>
       run(async () => {
-        const other = get().profiles.find((p) => p.id !== profileId);
-        if (!other) throw new Error('Cannot delete the only profile');
         await api.deleteProfile(profileId);
         set((state) => ({ profiles: state.profiles.filter((p) => p.id !== profileId) }));
       }),

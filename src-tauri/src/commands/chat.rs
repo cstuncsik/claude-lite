@@ -4,9 +4,11 @@ use crate::engine::{self, build_content, MessageContent, Session, Tools};
 use crate::error::{AppError, Result};
 use crate::state::AppState;
 use crate::windows;
+use std::future::Future;
 use std::path::PathBuf;
-use tauri::{AppHandle, Emitter, State, WebviewWindow};
-use tokio::sync::mpsc;
+use std::sync::Arc;
+use tauri::{AppHandle, Emitter, Manager, State, WebviewWindow, WindowEvent};
+use tokio::sync::{mpsc, Notify};
 
 #[derive(Clone, serde::Serialize)]
 struct StreamChunk<'a> {
@@ -92,9 +94,37 @@ fn stored_blocks(blocks: &[engine::Block]) -> Result<Option<String>> {
     Ok(engine::has_more_than_text(blocks).then(|| serde_json::to_string(blocks)).transpose()?)
 }
 
+/// Runs a turn until it is done or its window is closed, whichever comes first. A turn that is
+/// dropped takes its CLI process with it.
+async fn until_closed<T>(closed: &Notify, turn: impl Future<Output = Result<T>>) -> Result<T> {
+    tokio::select! {
+        _ = closed.notified() => Err(AppError {
+            message: "The window was closed".to_string(),
+        }),
+        result = turn => result,
+    }
+}
+
+/// Fires when the window is destroyed: closed by the user, or by a delete of its profile.
+fn closed(window: &WebviewWindow) -> Arc<Notify> {
+    let closed = Arc::new(Notify::new());
+    let fire = closed.clone();
+    // notify_one keeps a permit, so a destroy before the turn is first polled is not lost.
+    window.on_window_event(move |event| {
+        if matches!(event, WindowEvent::Destroyed) {
+            fire.notify_one();
+        }
+    });
+    if window.app_handle().get_webview_window(window.label()).is_none() {
+        closed.notify_one();
+    }
+    closed
+}
+
 #[tauri::command]
 pub async fn send_message(
     app: AppHandle,
+    window: WebviewWindow,
     state: State<'_, AppState>,
     chat_id: String,
     content: String,
@@ -166,8 +196,9 @@ pub async fn send_message(
 
     // Stream response from Claude
     state.answers.lock().unwrap().insert(chat_id.clone(), answer);
+    let closed = closed(&window);
     let result = loop {
-        let result = engine::run(
+        let turn = engine::run(
             &profile,
             &session,
             &settings.model,
@@ -178,8 +209,8 @@ pub async fn send_message(
             |event| {
                 let _ = app.emit("stream_chunk", StreamChunk { chat_id: &chat_id, event });
             },
-        )
-        .await;
+        );
+        let result = until_closed(&closed, turn).await;
         match result {
             // A chat with messages but no CLI session: it predates the CLI engine, or its first
             // turn never reached the CLI. Start its session now; Claude will not see the
@@ -249,17 +280,9 @@ pub async fn generate_title(
         assistant_response.chars().take(500).collect::<String>() // Limit assistant response length
     );
     let profile = state.engine_profile(&windows::profile_of(window.label())?).await?;
-    let title = engine::run(
-        &profile,
-        &Session::Ephemeral,
-        "haiku",
-        None,
-        None,
-        &MessageContent::Text(prompt),
-        None,
-        |_| {},
-    )
-    .await?;
+    let content = MessageContent::Text(prompt);
+    let turn = engine::run(&profile, &Session::Ephemeral, "haiku", None, None, &content, None, |_| {});
+    let title = until_closed(&closed(&window), turn).await?;
     Ok(engine::text_of(&title).trim().to_string())
 }
 
@@ -267,6 +290,11 @@ pub async fn generate_title(
 mod tests {
     use super::*;
     use crate::engine::Block;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::Arc;
+    use tokio::time::timeout;
+
+    const SECOND: std::time::Duration = std::time::Duration::from_secs(1);
 
     #[test]
     fn an_effort_the_cli_does_not_know_is_refused() {
@@ -275,6 +303,51 @@ mod tests {
             check_effort(Some(effort)).expect(effort);
         }
         check_effort(None).unwrap();
+    }
+
+    /// A turn that never answers, and says when it was dropped.
+    async fn endless_turn(dropped: Arc<AtomicBool>) -> Result<()> {
+        struct OnDrop(Arc<AtomicBool>);
+        impl Drop for OnDrop {
+            fn drop(&mut self) {
+                self.0.store(true, Ordering::SeqCst);
+            }
+        }
+        let _guard = OnDrop(dropped);
+        std::future::pending().await
+    }
+
+    #[tokio::test]
+    async fn a_turn_ends_when_its_window_is_closed() {
+        let closed = Arc::new(Notify::new());
+        let dropped = Arc::new(AtomicBool::new(false));
+        let fire = closed.clone();
+        tokio::spawn(async move { fire.notify_one() });
+
+        let result = timeout(SECOND, until_closed(&closed, endless_turn(dropped.clone()))).await;
+
+        let message = result.expect("the turn outlived its window").unwrap_err().message;
+        assert_eq!(message, "The window was closed");
+        assert!(dropped.load(Ordering::SeqCst));
+    }
+
+    #[tokio::test]
+    async fn a_turn_ends_at_once_in_a_window_that_was_closed_before_it_started() {
+        let closed = Notify::new();
+        closed.notify_one();
+
+        let result = timeout(SECOND, until_closed(&closed, endless_turn(Default::default()))).await;
+
+        assert!(result.expect("the turn outlived its window").is_err());
+    }
+
+    #[tokio::test]
+    async fn a_turn_in_an_open_window_gives_its_own_result() {
+        let closed = Notify::new();
+
+        assert_eq!(until_closed(&closed, async { Ok(7) }).await.unwrap(), 7);
+        let failed: Result<()> = Err(AppError { message: "Not logged in".to_string() });
+        assert_eq!(until_closed(&closed, async { failed }).await.unwrap_err().message, "Not logged in");
     }
 
     #[test]

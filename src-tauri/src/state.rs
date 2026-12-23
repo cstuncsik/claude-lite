@@ -13,6 +13,8 @@ pub struct AppState {
     pub profiles_dir: PathBuf,
     /// Chat id -> where to send the user's answer to a permission prompt, while its turn runs.
     pub answers: Mutex<HashMap<String, mpsc::UnboundedSender<(String, bool)>>>,
+    /// Held for a whole profile delete, so two deletes cannot both leave "another profile".
+    pub deleting: tokio::sync::Mutex<()>,
 }
 
 /// Where an API key profile's key lives in the OS keychain.

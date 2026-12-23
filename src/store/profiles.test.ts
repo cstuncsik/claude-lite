@@ -116,13 +116,15 @@ describe('useProfilesStore', () => {
     expect(useProfilesStore.getState().profiles).toEqual([home]);
   });
 
-  it('remove refuses to delete the only profile', async () => {
+  it('remove shows the backend\'s refusal', async () => {
     useProfilesStore.setState({ profiles: [home], currentId: 'home' });
+    vi.mocked(api.deleteProfile).mockRejectedValue('Cannot delete the only profile');
 
     await useProfilesStore.getState().remove('home');
 
-    expect(api.deleteProfile).not.toHaveBeenCalled();
-    expect(useProfilesStore.getState().error).toContain('only profile');
+    expect(api.deleteProfile).toHaveBeenCalledWith('home');
+    expect(useProfilesStore.getState().error).toBe('Cannot delete the only profile');
+    expect(useProfilesStore.getState().profiles).toEqual([home]);
   });
 
   it('a failed action lands in error and clears the busy flag', async () => {
