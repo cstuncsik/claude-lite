@@ -24,6 +24,10 @@ pub fn profile_of(label: &str) -> Result<String> {
     }
 }
 
+fn title(profile_name: &str) -> String {
+    format!("{profile_name} - claude-lite")
+}
+
 /// Opens the profile's window, or brings the one it already has to the front.
 pub async fn open<R: Runtime>(
     app: &AppHandle<R>,
@@ -37,6 +41,7 @@ pub async fn open<R: Runtime>(
         window.set_focus()?;
     } else {
         WebviewWindowBuilder::new(app, label, WebviewUrl::default())
+            .title(title(&profile.name))
             .inner_size(800.0, 600.0)
             .build()?;
     }
@@ -120,6 +125,12 @@ mod tests {
 
     fn args(args: &[&str]) -> Vec<String> {
         args.iter().map(|arg| arg.to_string()).collect()
+    }
+
+    // The mock runtime has no titles, so the window carrying it is only seen in the running app.
+    #[test]
+    fn a_window_is_titled_with_its_profile_name() {
+        assert_eq!(title("Work"), "Work - claude-lite");
     }
 
     #[test]
