@@ -10,20 +10,13 @@ function App() {
   const { handleStreamChunk } = useChatsStore();
 
   useEffect(() => {
-    // Listen for streaming chunks
-    const unlisten = onStreamChunk(handleStreamChunk);
+    const listeners = [
+      onStreamChunk(handleStreamChunk),
+      // Any window created or deleted a profile.
+      onProfilesChanged(useProfilesStore.getState().loadProfiles),
+    ];
 
-    return () => {
-      unlisten.then((fn: () => void) => fn());
-    };
-  }, []);
-
-  useEffect(() => {
-    const unlisten = onProfilesChanged(useProfilesStore.getState().loadProfiles);
-
-    return () => {
-      unlisten.then((fn: () => void) => fn());
-    };
+    return () => listeners.forEach((unlisten) => unlisten.then((fn) => fn()));
   }, []);
 
   return (

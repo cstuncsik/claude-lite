@@ -8,6 +8,7 @@ vi.mock('../lib/tauri', () => ({
   activeProfile: vi.fn(),
   openProfile: vi.fn(),
   createProfile: vi.fn(),
+  deleteProfile: vi.fn(),
   profileStatus: vi.fn(),
   getMcpConfig: vi.fn(),
   saveMcpConfig: vi.fn(),
@@ -108,6 +109,18 @@ describe('ProfileSwitcher windows', () => {
     await userEvent.click(await screen.findByRole('button', { name: 'Delete profile' }));
 
     expect(screen.getByText('Delete "Home" and its chats?')).toBeInTheDocument();
+  });
+
+  it('Delete removes this window\'s profile, whatever the dropdown shows', async () => {
+    vi.mocked(api.listProfiles).mockResolvedValue([home, work, side]);
+    render(<ProfileSwitcher />);
+
+    await userEvent.selectOptions(await screen.findByRole('combobox', { name: 'Other profile' }), 'side');
+    await userEvent.click(screen.getByRole('button', { name: 'Delete profile' }));
+    await userEvent.click(screen.getByRole('button', { name: 'Delete' }));
+
+    expect(api.deleteProfile).toHaveBeenCalledTimes(1);
+    expect(api.deleteProfile).toHaveBeenCalledWith('home');
   });
 
   it('the form closes when the profile was created but its window did not open', async () => {

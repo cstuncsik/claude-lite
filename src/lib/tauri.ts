@@ -62,6 +62,7 @@ export const sendMessage = (chatId: string, content: string, projectId?: string,
 
 // Streaming
 // Only chunks sent to this window: a listen() without a target also gets every other window's.
+// async: outside Tauri getCurrentWebviewWindow() throws, and this makes it a rejection like listen()'s.
 export const onStreamChunk = async (callback: (chunk: StreamChunk) => void) => {
   return listen<StreamChunk>('stream_chunk', (event: { payload: StreamChunk }) => {
     callback(event.payload);

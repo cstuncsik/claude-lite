@@ -119,6 +119,30 @@ describe('useProfilesStore', () => {
     expect(s.error).toBe('Database error');
   });
 
+  it('open clears an earlier error when the window opens', async () => {
+    useProfilesStore.setState({ profiles: [home, work], currentId: 'home', error: 'Window error' });
+    vi.mocked(api.openProfile).mockResolvedValue(undefined);
+
+    await useProfilesStore.getState().open('work');
+
+    expect(useProfilesStore.getState().error).toBeNull();
+  });
+
+  it('a create stays busy until its window is open', async () => {
+    useProfilesStore.setState({ profiles: [home], currentId: 'home' });
+    vi.mocked(api.createProfile).mockResolvedValue(work);
+    let opened = () => {};
+    vi.mocked(api.openProfile).mockReturnValue(new Promise<void>((resolve) => (opened = resolve)));
+
+    const created = useProfilesStore.getState().create('Work', 'api_key');
+    await vi.waitFor(() => expect(api.openProfile).toHaveBeenCalledWith('work'));
+    expect(useProfilesStore.getState().isBusy).toBe(true);
+
+    opened();
+    expect(await created).toBe(true);
+    expect(useProfilesStore.getState().isBusy).toBe(false);
+  });
+
   it('a create that cannot open the window still resolves true', async () => {
     useProfilesStore.setState({ profiles: [home], currentId: 'home' });
     vi.mocked(api.createProfile).mockResolvedValue(work);
@@ -141,7 +165,7 @@ describe('useProfilesStore', () => {
     expect(useProfilesStore.getState().error).toBe('Database error');
   });
 
-  it('remove deletes without switching first', async () => {
+  it('remove asks the backend to delete and opens no window', async () => {
     useProfilesStore.setState({ profiles: [home, work], currentId: 'work' });
 
     await useProfilesStore.getState().remove('work');

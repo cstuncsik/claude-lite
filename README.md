@@ -45,7 +45,8 @@ A lightweight desktop client for Claude AI with local data persistence.
 A profile is a persona: its own account, projects and chats. Each profile has its own window,
 named in the window title and at the top of the sidebar. To work in another profile, pick it in
 the dropdown below the name and click "Open window": its window opens, or comes to the front if
-it is already open. Add a profile with the "+". Each profile signs in one of two ways:
+it is already open. Add a profile with the "+": it opens in its own window. Each profile signs
+in one of two ways:
 
 - **Claude subscription**: click "Log in" and finish in the browser. The login is stored by the
   `claude` CLI, in that profile's own config directory.

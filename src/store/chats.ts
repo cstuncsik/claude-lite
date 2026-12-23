@@ -18,7 +18,7 @@ interface ChatsState {
   error: string | null;
 
   loadChats: (projectId?: string) => Promise<void>;
-  selectChat: (chat: Chat | null) => Promise<void>;
+  selectChat: (chat: Chat) => Promise<void>;
   createChat: (projectId?: string) => Promise<Chat>;
   deleteChat: (chatId: string) => Promise<void>;
   sendMessage: (content: string, projectId?: string, model?: string, images?: MessageImage[], effort?: Effort, documents?: MessageDocument[]) => Promise<void>;
@@ -78,17 +78,13 @@ export const useChatsStore = create<ChatsState>((set, get) => ({
 
   selectChat: async (chat) => {
     set({ currentChat: chat, isLoading: true, error: null, messages: [] });
-    if (chat) {
-      // An answer that arrives after the user opened another chat is not for the screen.
-      const here = () => get().currentChat?.id === chat.id;
-      try {
-        const messages = await api.listMessages(chat.id);
-        if (here()) set({ messages, isLoading: false });
-      } catch (error) {
-        if (here()) set({ error: String(error), isLoading: false });
-      }
-    } else {
-      set({ isLoading: false });
+    // An answer that arrives after the user opened another chat is not for the screen.
+    const here = () => get().currentChat?.id === chat.id;
+    try {
+      const messages = await api.listMessages(chat.id);
+      if (here()) set({ messages, isLoading: false });
+    } catch (error) {
+      if (here()) set({ error: String(error), isLoading: false });
     }
   },
 

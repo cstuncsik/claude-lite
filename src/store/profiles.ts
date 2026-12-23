@@ -64,6 +64,7 @@ export const useProfilesStore = create<ProfilesState>((set, get) => {
     },
 
     open: async (profileId) => {
+      set({ error: null });
       try {
         await api.openProfile(profileId);
       } catch (error) {
@@ -72,14 +73,14 @@ export const useProfilesStore = create<ProfilesState>((set, get) => {
     },
 
     create: async (name, authKind, apiKey) => {
-      let id = '';
+      let created = false;
       await run(async () => {
-        id = (await api.createProfile(name, authKind, apiKey)).id;
+        const { id } = await api.createProfile(name, authKind, apiKey);
+        created = true;
+        // open keeps its own failure: a window that does not open is not a failed create.
+        await get().open(id);
       });
-      if (!id) return false;
-      // After run, so a window that does not open is not a failed create.
-      await get().open(id);
-      return true;
+      return created;
     },
 
     remove: (profileId) =>

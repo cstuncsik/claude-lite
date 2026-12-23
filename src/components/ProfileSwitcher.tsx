@@ -247,7 +247,7 @@ export default function ProfileSwitcher() {
 
           {profiles.length > 1 && confirmDelete && (
             <div className="flex flex-wrap items-center gap-2">
-              <span className="w-full text-red-300">Delete "{current.name}" and its chats?</span>
+              <span className="w-full text-red-300 break-words">Delete "{current.name}" and its chats?</span>
               <button onClick={() => remove(current.id)} disabled={isBusy} className={smallButton}>
                 Delete
               </button>
