@@ -1,0 +1,57 @@
+src-tauri/capabilities/default.json
+  s_65f4917ba37bd6::t_94d726d6114f1a 4-5
+src/components/ProfileSwitcher.tsx
+  s_65f4917ba37bd6::t_e75a711d099b02 13,20,42-44,49,92-95,109-128,259
+src/components/ProfileSwitcher.test.tsx
+  s_65f4917ba37bd6::t_df92f4572cbb58 2,9-10,24,51-125
+  s_65f4917ba37bd6::t_111639a1ecad58 126-127
+src-tauri/tauri.conf.json
+  s_65f4917ba37bd6::t_94d726d6114f1a 13
+src-tauri/Cargo.toml
+  s_65f4917ba37bd6::t_db2c4148189bda 34-35
+src-tauri/src/windows.rs
+  s_65f4917ba37bd6::t_c5739ff15b92f9 1-16,23-30,41-94
+  s_65f4917ba37bd6::t_94d726d6114f1a 17-22,31-40
+src-tauri/src/commands/projects.rs
+  s_65f4917ba37bd6::t_94d726d6114f1a 5,7,32-37,42-48
+src/lib/tauri.ts
+  s_65f4917ba37bd6::t_e75a711d099b02 10-11
+src-tauri/src/error.rs
+  s_65f4917ba37bd6::t_db2c4148189bda 55-62
+src-tauri/src/lib.rs
+  s_65f4917ba37bd6::t_db2c4148189bda 6
+  s_65f4917ba37bd6::t_94d726d6114f1a 30,34-41,50
+src-tauri/src/db/mod.rs
+  s_65f4917ba37bd6::t_94d726d6114f1a 119,121
+  s_65f4917ba37bd6::t_00b5d2bc447d58 116-118,120,122-123,125,424-429,432,434,440
+  s_65f4917ba37bd6::t_82769e963d1a89 431,433
+  s_65f4917ba37bd6::t_76c6f9c692cd5c 238-246
+  s_65f4917ba37bd6::t_38758bc033011a 282,285
+src/lib/tauri.test.ts
+  s_65f4917ba37bd6::t_df92f4572cbb58 9,72-74
+  s_65f4917ba37bd6::t_5c370af3be17c5 75-76
+src/store/profiles.test.ts
+  s_65f4917ba37bd6::t_df92f4572cbb58 7,54-56,58-62,65,67-106,109,114-115
+src/store/profiles.ts
+  s_65f4917ba37bd6::t_e75a711d099b02 14-17,56-62,64-66,69-75
+src-tauri/src/commands/chat.rs
+  s_65f4917ba37bd6::t_94d726d6114f1a 6,8,20,24-25,31,35-36,241,251
+src-tauri/src/commands/profiles.rs
+  s_65f4917ba37bd6::t_94d726d6114f1a 6,9,26,28-29,52,54-60,75-79,82,84
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "0fd615a2285d20db340756f8c20ed3123cafa194",
+  "prompts": {},
+  "sessions": {
+    "s_65f4917ba37bd6": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "10ba74b2-8430-4b2d-925b-fda3aaf9d118",
+        "model": "claude-fable-5-2"
+      },
+      "human_author": "Csaba Tuncsik <csaba.tuncsik@gmail.com>"
+    }
+  }
+}
