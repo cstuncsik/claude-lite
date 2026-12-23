@@ -1,0 +1,26 @@
+src/components/ProfileSwitcher.test.tsx
+  s_d4d3179a8c4bd8::t_8b479409aa554e 12,112-124
+  s_d4d3179a8c4bd8::t_125a594468eb72 125-127
+src/components/ProfileSwitcher.tsx
+  s_d4d3179a8c4bd8::t_b69739a481fdda 13,23-24,37,61-67,73,235-239
+src/store/profiles.ts
+  s_d4d3179a8c4bd8::t_b69739a481fdda 23-24,121-122,126-129
+src/store/profiles.test.ts
+  s_d4d3179a8c4bd8::t_8b479409aa554e 151-152,154,156-160
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "05ec966f6ce276f925b2fafd8ae05e1d6b6859a3",
+  "prompts": {},
+  "sessions": {
+    "s_d4d3179a8c4bd8": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "b71203e9-1c28-4a7b-afd4-45dfabfedbc3",
+        "model": "claude-fable-5-2"
+      },
+      "human_author": "Csaba Tuncsik <csaba.tuncsik@gmail.com>"
+    }
+  }
+}
