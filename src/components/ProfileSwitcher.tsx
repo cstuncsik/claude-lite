@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { useProfilesStore } from '../store/profiles';
 import type { AuthKind } from '../lib/types';
 
@@ -8,13 +8,21 @@ const smallButton =
   'px-2 py-1 text-xs rounded-lg border border-teal-600 text-teal-200 hover:bg-slate-700/50 hover:text-white disabled:opacity-50 cursor-pointer disabled:cursor-default transition-colors';
 
 export default function ProfileSwitcher() {
-  const { profiles, currentId, status, isBusy, error, init, select, create, remove, login, setApiKey } =
-    useProfilesStore();
+  const {
+    profiles, currentId, status, isBusy, error,
+    init, select, create, remove, login, setApiKey, clearError, loadMcpConfig, saveMcpConfig,
+  } = useProfilesStore();
   const [showNew, setShowNew] = useState(false);
   const [name, setName] = useState('');
   const [authKind, setAuthKind] = useState<AuthKind>('subscription');
   const [apiKey, setApiKeyInput] = useState('');
   const [confirmDelete, setConfirmDelete] = useState(false);
+  // The MCP editor's text. Null while the editor is closed.
+  const [mcpText, setMcpText] = useState<string | null>(null);
+  const [mcpSaved, setMcpSaved] = useState(false);
+  // True while the store's error is the one a refused MCP save left.
+  const mcpRefused = useRef(false);
+  const mcpToggleRef = useRef<HTMLButtonElement>(null);
 
   useEffect(() => {
     init();
@@ -23,6 +31,10 @@ export default function ProfileSwitcher() {
   useEffect(() => {
     setConfirmDelete(false);
     setApiKeyInput('');
+    // Text loaded for one profile must never be saved into another.
+    setMcpText(null);
+    setMcpSaved(false);
+    mcpRefused.current = false;
   }, [currentId]);
 
   const current = profiles.find((p) => p.id === currentId);
@@ -43,6 +55,29 @@ export default function ProfileSwitcher() {
     if (!apiKey.trim()) return;
     await setApiKey(apiKey);
     setApiKeyInput('');
+  };
+
+  const saveMcp = async (text: string) => {
+    const saved = await saveMcpConfig(text);
+    setMcpSaved(saved);
+    mcpRefused.current = !saved;
+  };
+
+  const closeMcp = () => {
+    setMcpText(null);
+    setMcpSaved(false);
+    // The message of a refused save goes with the editor. Any other error stays.
+    if (mcpRefused.current) clearError();
+    mcpRefused.current = false;
+    mcpToggleRef.current?.focus();
+  };
+
+  const toggleMcp = async () => {
+    if (mcpText !== null) return closeMcp();
+    setMcpSaved(false);
+    mcpRefused.current = false;
+    const text = await loadMcpConfig();
+    if (text !== null) setMcpText(text);
   };
 
   const account = [status?.email, status?.subscriptionType].filter(Boolean).join(' · ');
@@ -143,25 +178,73 @@ export default function ProfileSwitcher() {
             </form>
           )}
 
-          {profiles.length > 1 &&
-            (confirmDelete ? (
-              <div className="flex flex-wrap items-center gap-2">
-                <span className="w-full text-red-300">Delete profile and its chats?</span>
-                <button onClick={() => remove(current.id)} disabled={isBusy} className={smallButton}>
-                  Delete
-                </button>
-                <button onClick={() => setConfirmDelete(false)} className={smallButton}>
-                  Cancel
-                </button>
-              </div>
-            ) : (
+          <div className="flex items-center justify-between gap-2">
+            <button
+              ref={mcpToggleRef}
+              type="button"
+              onClick={toggleMcp}
+              disabled={isBusy}
+              aria-expanded={mcpText !== null}
+              className={smallButton}
+            >
+              MCP servers
+            </button>
+            {profiles.length > 1 && !confirmDelete && (
               <button
                 onClick={() => setConfirmDelete(true)}
                 className="text-teal-500 hover:text-red-300 cursor-pointer transition-colors"
               >
                 Delete profile
               </button>
-            ))}
+            )}
+          </div>
+          {mcpText !== null && (
+            <>
+              {/* The profile block sits outside the sidebar's scrolling part, so only the helper
+                  text is capped: the editor and the buttons stay in view. */}
+              <p className="max-h-16 overflow-y-auto">
+                Each server is a command the CLI runs on this machine, started again for every message.
+                Use full paths, also in arguments: an app opened from Finder has a short PATH, and
+                servers start in an app folder, not in the chat's project folder. Servers load only
+                in chats that have a project folder.
+              </p>
+              <textarea
+                aria-label="MCP servers JSON"
+                value={mcpText}
+                onChange={(e) => {
+                  setMcpText(e.target.value);
+                  setMcpSaved(false);
+                }}
+                disabled={isBusy}
+                spellCheck={false}
+                autoCorrect="off"
+                wrap="off"
+                rows={4}
+                className="w-full px-2 py-1.5 bg-slate-800 text-white rounded-lg border border-teal-600 focus:outline-none focus:ring-2 focus:ring-teal-400 font-mono text-xs resize-y"
+              />
+              <div className="flex items-center gap-2">
+                <button type="button" onClick={() => saveMcp(mcpText)} disabled={isBusy} className={smallButton}>
+                  Save MCP servers
+                </button>
+                <button type="button" onClick={closeMcp} disabled={isBusy} className={smallButton}>
+                  Close
+                </button>
+                <span role="status">{mcpSaved ? 'Saved' : null}</span>
+              </div>
+            </>
+          )}
+
+          {profiles.length > 1 && confirmDelete && (
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="w-full text-red-300">Delete profile and its chats?</span>
+              <button onClick={() => remove(current.id)} disabled={isBusy} className={smallButton}>
+                Delete
+              </button>
+              <button onClick={() => setConfirmDelete(false)} className={smallButton}>
+                Cancel
+              </button>
+            </div>
+          )}
         </div>
       )}
 

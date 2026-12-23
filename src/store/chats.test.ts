@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import type { Chat, Message } from '../lib/types';
+import type { Block, Chat, Message, StreamChunk } from '../lib/types';
 
 vi.mock('../lib/tauri', () => ({
   listChats: vi.fn(),
@@ -14,7 +14,7 @@ vi.mock('../lib/tauri', () => ({
 }));
 
 import * as api from '../lib/tauri';
-import { useChatsStore } from './chats';
+import { applyChunk, useChatsStore } from './chats';
 
 const initialState = useChatsStore.getState();
 
@@ -30,6 +30,39 @@ const makeChat = (over: Partial<Chat> = {}): Chat => ({
 beforeEach(() => {
   vi.clearAllMocks();
   useChatsStore.setState(initialState, true);
+});
+
+describe('applyChunk', () => {
+  const fold = (chunks: StreamChunk[]) => chunks.reduce<Block[]>(applyChunk, []);
+
+  it('joins thinking deltas into one block', () => {
+    const blocks = fold([
+      { chat_id: 'c1', kind: 'thinking', delta: 'a' },
+      { chat_id: 'c1', kind: 'thinking', delta: 'b' },
+    ]);
+
+    expect(blocks).toEqual([{ type: 'thinking', text: 'ab' }]);
+  });
+
+  it('keeps thinking and text apart, in order', () => {
+    const blocks = fold([
+      { chat_id: 'c1', kind: 'thinking', delta: 'hm' },
+      { chat_id: 'c1', kind: 'text', delta: 'Hi' },
+      { chat_id: 'c1', kind: 'thinking', delta: 'more' },
+    ]);
+
+    expect(blocks).toEqual([
+      { type: 'thinking', text: 'hm' },
+      { type: 'text', text: 'Hi' },
+      { type: 'thinking', text: 'more' },
+    ]);
+  });
+
+  it('leaves the turn alone when the server list arrives', () => {
+    const blocks: Block[] = [{ type: 'text', text: 'Hi' }];
+
+    expect(applyChunk(blocks, { chat_id: 'c1', kind: 'mcp_servers', servers: [] })).toBe(blocks);
+  });
 });
 
 describe('useChatsStore', () => {
@@ -85,8 +118,8 @@ describe('useChatsStore', () => {
     expect(s.messages).toEqual([]);
   });
 
-  it('handleStreamChunk builds the running turn in order and ends the thinking state', () => {
-    useChatsStore.setState({ streamingChatId: 'c1', isThinking: true });
+  it('handleStreamChunk builds the running turn in order', () => {
+    useChatsStore.setState({ streamingChatId: 'c1' });
     const { handleStreamChunk } = useChatsStore.getState();
 
     handleStreamChunk({ chat_id: 'c1', kind: 'text', delta: 'Hel' });
@@ -102,7 +135,18 @@ describe('useChatsStore', () => {
       { type: 'tool', id: 't1', name: 'Read', input: { file_path: 'a' }, result: 'kumquat', is_error: false },
       { type: 'text', text: 'Done' },
     ]);
-    expect(s.isThinking).toBe(false);
+  });
+
+  it('keeps the MCP servers the running chat reported', () => {
+    // Another chat is on screen: the entry goes under the chat that reported it.
+    useChatsStore.setState({ streamingChatId: 'c1', currentChat: makeChat({ id: 'c2' }) });
+    const { handleStreamChunk } = useChatsStore.getState();
+    const servers = [{ name: 'echo', status: 'connected' }, { name: 'broken', status: 'failed' }];
+
+    handleStreamChunk({ chat_id: 'c1', kind: 'mcp_servers', servers });
+    handleStreamChunk({ chat_id: 'other', kind: 'mcp_servers', servers: [{ name: 'x', status: 'failed' }] });
+
+    expect(useChatsStore.getState().mcpServers).toEqual({ c1: servers });
   });
 
   it('a permission request waits until it is answered, and the answer goes to the running chat', async () => {
@@ -179,6 +223,31 @@ describe('useChatsStore', () => {
       undefined,
       undefined,
     );
+  });
+
+  it('sendMessage passes the chosen effort on', async () => {
+    useChatsStore.setState({ currentChat: makeChat({ id: 'c1', title: 'Named' }) });
+    vi.mocked(api.sendMessage).mockResolvedValue({ id: 'm2', chat_id: 'c1', role: 'assistant', content: 'hey', created_at: '' });
+
+    await useChatsStore.getState().sendMessage('hello', undefined, 'sonnet', [], 'high', []);
+
+    expect(api.sendMessage).toHaveBeenCalledWith('c1', 'hello', undefined, 'sonnet', [], 'high', []);
+  });
+
+  it('sendMessage keeps the last MCP server list until the new turn reports its own', async () => {
+    const broken = [{ name: 'broken', status: 'failed' }];
+    useChatsStore.setState({ currentChat: makeChat({ id: 'c1', title: 'Named' }), mcpServers: { c1: broken } });
+    let whileRunning = useChatsStore.getState();
+    vi.mocked(api.sendMessage).mockImplementation(async () => {
+      whileRunning = useChatsStore.getState();
+      useChatsStore.getState().handleStreamChunk({ chat_id: 'c1', kind: 'mcp_servers', servers: [] });
+      return { id: 'm2', chat_id: 'c1', role: 'assistant', content: 'hey', created_at: '' };
+    });
+
+    await useChatsStore.getState().sendMessage('hello');
+
+    expect(whileRunning.mcpServers).toEqual({ c1: broken });
+    expect(useChatsStore.getState().mcpServers).toEqual({ c1: [] });
   });
 
   it('sendMessage titles a new chat after its first exchange', async () => {

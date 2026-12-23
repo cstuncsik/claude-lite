@@ -1,4 +1,4 @@
-import { useEffect, useRef } from "react";
+import { memo, useEffect, useRef } from "react";
 import { useChatsStore } from "../store/chats";
 import ReactMarkdown, { type Components } from "react-markdown";
 import hljs from "highlight.js";
@@ -56,13 +56,14 @@ const markdownComponents: Components = {
 	},
 };
 
-function Markdown({ className = "", children }: { className?: string; children: string }) {
+// Memoized, like the two below: a streamed delta changes one block and re-renders them all.
+const Markdown = memo(function Markdown({ className = "", children }: { className?: string; children: string }) {
 	return (
 		<div className={`prose prose-invert max-w-none min-w-0 ${className}`}>
 			<ReactMarkdown components={markdownComponents}>{children}</ReactMarkdown>
 		</div>
 	);
-}
+});
 
 /** The one input field that says what a tool call is about, for its collapsed line. */
 function toolSummary(input: unknown): string {
@@ -74,7 +75,7 @@ function toolSummary(input: unknown): string {
 
 const toolBody = "px-3 py-2 border-t border-slate-700/60 text-xs font-mono whitespace-pre-wrap break-words max-h-64 overflow-y-auto";
 
-function ToolCall({ block }: { block: Extract<Block, { type: "tool" }> }) {
+const ToolCall = memo(function ToolCall({ block }: { block: Extract<Block, { type: "tool" }> }) {
 	const status = block.result === null ? "…" : block.is_error ? "failed" : "done";
 	return (
 		<details className="my-2 rounded-lg border border-slate-700/60 bg-slate-900/60 text-sm">
@@ -91,7 +92,18 @@ function ToolCall({ block }: { block: Extract<Block, { type: "tool" }> }) {
 			)}
 		</details>
 	);
-}
+});
+
+const Thinking = memo(function Thinking({ text }: { text: string }) {
+	return (
+		<details className="my-2 rounded-lg border border-slate-700/60 bg-slate-900/60 text-sm">
+			<summary className="px-3 py-2 cursor-pointer text-slate-400">Thinking</summary>
+			<div className="px-3 py-2 border-t border-slate-700/60 text-slate-400 whitespace-pre-wrap break-words max-h-64 overflow-y-auto">
+				{text}
+			</div>
+		</details>
+	);
+});
 
 function Blocks({ blocks }: { blocks: Block[] }) {
 	return (
@@ -99,6 +111,8 @@ function Blocks({ blocks }: { blocks: Block[] }) {
 			{blocks.map((block, index) =>
 				block.type === "text" ? (
 					<Markdown key={index}>{block.text}</Markdown>
+				) : block.type === "thinking" ? (
+					<Thinking key={index} text={block.text} />
 				) : (
 					<ToolCall key={block.id} block={block} />
 				),
@@ -156,8 +170,9 @@ function storedBlocks(json?: string | null): Block[] | null {
 	}
 }
 
-/** A turn that used tools is stored as blocks. Every other message is its text. */
-function MessageBody({ message }: { message: Message }) {
+/** A turn with tool calls or thinking is stored as blocks. Every other message is its text. */
+// Memoized: every streamed delta re-renders the list, and stored blocks are parsed on render.
+const MessageBody = memo(function MessageBody({ message }: { message: Message }) {
 	const blocks = storedBlocks(message.blocks);
 	if (blocks) return <Blocks blocks={blocks} />;
 	return (
@@ -171,7 +186,7 @@ function MessageBody({ message }: { message: Message }) {
 			{message.content}
 		</Markdown>
 	);
-}
+});
 
 export default function ChatView() {
 	const {
@@ -180,8 +195,8 @@ export default function ChatView() {
 		streamingBlocks,
 		streamingChatId,
 		permissions,
+		mcpServers,
 		answerPermission,
-		isThinking,
 		isSending,
 		error,
 	} = useChatsStore();
@@ -191,9 +206,14 @@ export default function ChatView() {
 		messagesEndRef.current?.scrollIntoView({ behavior: "smooth" });
 	};
 
+	const notConnected = ((currentChat && mcpServers[currentChat.id]) ?? [])
+		.filter((server) => server.status !== "connected")
+		.map((server) => `${server.name} (${server.status})`)
+		.join(", ");
+
 	useEffect(() => {
 		scrollToBottom();
-	}, [messages, streamingBlocks, permissions]);
+	}, [messages, streamingBlocks, permissions, notConnected]);
 
 	useEffect(() => {
 		// Highlight code blocks
@@ -279,12 +299,6 @@ export default function ChatView() {
 													.replace("-20250929", "")
 													.replace("-20250514", "")
 													.replace("-20250805", "")}
-											</span>
-										)}
-										{(message.extended_thinking === true ||
-											message.extended_thinking === 1) && (
-											<span className="text-xs text-orange-300 bg-orange-400/10 px-2 py-0.5 rounded-full border border-orange-400/20">
-												Extended thinking
 											</span>
 										)}
 									</div>
@@ -407,7 +421,9 @@ export default function ChatView() {
 										Claude
 									</span>
 									<span className="text-xs text-teal-500">
-										{isThinking ? "thinking..." : "typing..."}
+										{isSending && streamingBlocks[streamingBlocks.length - 1]?.type === "thinking"
+											? "thinking..."
+											: "typing..."}
 									</span>
 								</div>
 								<Blocks blocks={streamingBlocks} />
@@ -443,6 +459,11 @@ export default function ChatView() {
 							</div>
 						</div>
 					)}
+
+					{/* Always mounted, so the live region announces. Hidden from sight while empty. */}
+					<p role="status" className="px-4 text-xs text-orange-200 break-words empty:sr-only">
+						{notConnected ? `MCP servers: ${notConnected}` : null}
+					</p>
 
 					{error && (
 						<p

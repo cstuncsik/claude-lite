@@ -1,5 +1,5 @@
 import { create } from 'zustand';
-import type { Block, Chat, Message, MessageImage, MessageDocument, PermissionMode, PermissionRequest, StreamChunk } from '../lib/types';
+import type { Block, Chat, Effort, McpServerStatus, Message, MessageImage, MessageDocument, PermissionMode, PermissionRequest, StreamChunk } from '../lib/types';
 import * as api from '../lib/tauri';
 
 interface ChatsState {
@@ -8,19 +8,20 @@ interface ChatsState {
   messages: Message[];
   isLoading: boolean;
   isSending: boolean;
-  isThinking: boolean;
   // The running turn so far. It belongs to streamingChatId, which may not be the chat on screen.
   streamingBlocks: Block[];
   streamingChatId: string | null;
   // Tool calls of the running turn that wait for Allow or Deny.
   permissions: PermissionRequest[];
+  // Chat id to the MCP servers its last turn started. Kept while the next turn starts them again.
+  mcpServers: Record<string, McpServerStatus[]>;
   error: string | null;
 
   loadChats: (projectId?: string) => Promise<void>;
   selectChat: (chat: Chat | null) => Promise<void>;
   createChat: (projectId?: string) => Promise<Chat>;
   deleteChat: (chatId: string) => Promise<void>;
-  sendMessage: (content: string, projectId?: string, model?: string, images?: MessageImage[], extendedThinking?: boolean, documents?: MessageDocument[]) => Promise<void>;
+  sendMessage: (content: string, projectId?: string, model?: string, images?: MessageImage[], effort?: Effort, documents?: MessageDocument[]) => Promise<void>;
   handleStreamChunk: (chunk: StreamChunk) => void;
   answerPermission: (requestId: string, allow: boolean) => Promise<void>;
   setPermissionMode: (mode: PermissionMode) => Promise<void>;
@@ -35,6 +36,12 @@ export function applyChunk(blocks: Block[], chunk: StreamChunk): Block[] {
       return last?.type === 'text'
         ? [...blocks.slice(0, -1), { ...last, text: last.text + chunk.delta }]
         : [...blocks, { type: 'text', text: chunk.delta }];
+    }
+    case 'thinking': {
+      const last = blocks[blocks.length - 1];
+      return last?.type === 'thinking'
+        ? [...blocks.slice(0, -1), { ...last, text: last.text + chunk.delta }]
+        : [...blocks, { type: 'thinking', text: chunk.delta }];
     }
     case 'tool_use':
       return [...blocks, { type: 'tool', id: chunk.id, name: chunk.name, input: chunk.input, result: null, is_error: false }];
@@ -53,10 +60,10 @@ export const useChatsStore = create<ChatsState>((set, get) => ({
   messages: [],
   isLoading: false,
   isSending: false,
-  isThinking: false,
   streamingBlocks: [],
   streamingChatId: null,
   permissions: [],
+  mcpServers: {},
   error: null,
 
   loadChats: async (projectId) => {
@@ -116,7 +123,7 @@ export const useChatsStore = create<ChatsState>((set, get) => ({
     }
   },
 
-  sendMessage: async (content, projectId, model, images, extendedThinking, documents) => {
+  sendMessage: async (content, projectId, model, images, effort, documents) => {
     const chat = get().currentChat;
     if (!chat) return;
 
@@ -129,14 +136,12 @@ export const useChatsStore = create<ChatsState>((set, get) => ({
       images,
       documents,
       model,
-      extended_thinking: extendedThinking,
       created_at: new Date().toISOString(),
     };
 
     set((state) => ({
       messages: [...state.messages, userMessage],
       isSending: true,
-      isThinking: extendedThinking || false,
       streamingBlocks: [],
       streamingChatId: chat.id,
       permissions: [],
@@ -144,7 +149,7 @@ export const useChatsStore = create<ChatsState>((set, get) => ({
     }));
 
     try {
-      const reply = await api.sendMessage(chat.id, content, projectId, model, images, extendedThinking, documents);
+      const reply = await api.sendMessage(chat.id, content, projectId, model, images, effort, documents);
       // The user may have opened another chat meanwhile. This one reloads when they come back.
       const here = get().currentChat?.id === chat.id;
       set((state) => ({
@@ -152,7 +157,6 @@ export const useChatsStore = create<ChatsState>((set, get) => ({
         streamingBlocks: [],
         streamingChatId: null,
         isSending: false,
-        isThinking: false,
       }));
 
       // Auto-generate title after first exchange (user + assistant message)
@@ -170,7 +174,7 @@ export const useChatsStore = create<ChatsState>((set, get) => ({
       }
     } catch (error) {
       // What streamed before the failure stays on screen, next to the error.
-      set({ error: String(error), isSending: false, isThinking: false, permissions: [] });
+      set({ error: String(error), isSending: false, permissions: [] });
     }
   },
 
@@ -178,9 +182,9 @@ export const useChatsStore = create<ChatsState>((set, get) => ({
     set((state) => {
       if (chunk.chat_id !== state.streamingChatId) return state;
       if (chunk.kind === 'permission') return { permissions: [...state.permissions, chunk] };
+      if (chunk.kind === 'mcp_servers') return { mcpServers: { ...state.mcpServers, [chunk.chat_id]: chunk.servers } };
       return {
         streamingBlocks: applyChunk(state.streamingBlocks, chunk),
-        isThinking: false, // Once we start getting content, thinking is done
         // A result means the call was settled, whoever answered.
         permissions:
           chunk.kind === 'tool_result'

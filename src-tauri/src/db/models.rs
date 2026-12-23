@@ -27,10 +27,6 @@ pub struct ProjectSettings {
     pub model: String,
     #[serde(default)]
     pub system_prompt: Option<String>,
-    #[serde(default = "default_max_tokens")]
-    pub max_tokens: u32,
-    #[serde(default = "default_temperature")]
-    pub temperature: f32,
     /// Where the project's chats run the CLI. Chats copy it when they are created.
     #[serde(default)]
     pub folder: Option<String>,
@@ -40,21 +36,11 @@ fn default_model() -> String {
     "sonnet".to_string()
 }
 
-fn default_max_tokens() -> u32 {
-    4096
-}
-
-fn default_temperature() -> f32 {
-    1.0
-}
-
 impl Default for ProjectSettings {
     fn default() -> Self {
         Self {
             model: default_model(),
             system_prompt: None,
-            max_tokens: default_max_tokens(),
-            temperature: default_temperature(),
             folder: None,
         }
     }
@@ -83,8 +69,8 @@ pub struct Message {
     pub images: Option<String>,
     pub documents: Option<String>,
     pub model: Option<String>,
-    pub extended_thinking: Option<i32>,
-    /// JSON list of `engine::Block`, set when the turn used tools. `content` is its text alone.
+    /// JSON list of `engine::Block`, set when the turn has a tool call or thinking.
+    /// `content` is its text alone.
     pub blocks: Option<String>,
     pub created_at: String,
 }
@@ -100,7 +86,6 @@ impl Message {
             images: None,
             documents: None,
             model: None,
-            extended_thinking: None,
             blocks: None,
             created_at: now,
         }
@@ -116,7 +101,6 @@ impl Message {
             images: None,
             documents: None,
             model: None,
-            extended_thinking: None,
             blocks: None,
             created_at: now,
         }
@@ -131,26 +115,34 @@ mod tests {
     fn project_settings_applies_all_defaults_from_empty_json() {
         let s: ProjectSettings = serde_json::from_str("{}").unwrap();
         assert_eq!(s.model, "sonnet");
-        assert_eq!(s.max_tokens, 4096);
-        assert_eq!(s.temperature, 1.0);
         assert!(s.system_prompt.is_none());
+        assert!(s.folder.is_none());
     }
 
     #[test]
     fn project_settings_partial_json_fills_remaining_defaults() {
-        let s: ProjectSettings =
-            serde_json::from_str(r#"{"model":"custom","max_tokens":100}"#).unwrap();
-        assert_eq!(s.model, "custom");
-        assert_eq!(s.max_tokens, 100);
-        assert_eq!(s.temperature, 1.0);
+        let s: ProjectSettings = serde_json::from_str(r#"{"system_prompt":"Be brief"}"#).unwrap();
+        assert_eq!(s.model, "sonnet");
+        assert_eq!(s.system_prompt.as_deref(), Some("Be brief"));
+        assert!(s.folder.is_none());
     }
 
     #[test]
     fn project_settings_default_impl_matches_expected() {
         let s = ProjectSettings::default();
         assert_eq!(s.model, "sonnet");
-        assert_eq!(s.max_tokens, 4096);
-        assert_eq!(s.temperature, 1.0);
         assert!(s.system_prompt.is_none());
+        assert!(s.folder.is_none());
+    }
+
+    #[test]
+    fn project_settings_ignores_legacy_keys() {
+        let s: ProjectSettings = serde_json::from_str(
+            r#"{"model":"custom","max_tokens":100,"temperature":0.5,"folder":"/a"}"#,
+        )
+        .unwrap();
+        assert_eq!(s.model, "custom");
+        assert_eq!(s.folder.as_deref(), Some("/a"));
+        assert!(!serde_json::to_string(&s).unwrap().contains("max_tokens"));
     }
 }

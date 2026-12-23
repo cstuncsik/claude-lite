@@ -6,7 +6,7 @@ import type { StreamChunk } from './types';
 vi.mock('@tauri-apps/api/core', () => ({ invoke: vi.fn() }));
 vi.mock('@tauri-apps/api/event', () => ({ listen: vi.fn() }));
 
-import { listChats, createChat, sendMessage, onStreamChunk } from './tauri';
+import { listChats, createChat, sendMessage, onStreamChunk, getMcpConfig, saveMcpConfig } from './tauri';
 
 const invokeMock = vi.mocked(invoke);
 const listenMock = vi.mocked(listen);
@@ -31,7 +31,7 @@ describe('tauri IPC wrappers', () => {
     expect(invokeMock).toHaveBeenCalledWith('create_chat', { projectId: null });
   });
 
-  it('sendMessage() applies null/false defaults for optional args', () => {
+  it('sendMessage() applies null defaults for optional args', () => {
     sendMessage('chat-1', 'hi');
     expect(invokeMock).toHaveBeenCalledWith('send_message', {
       chatId: 'chat-1',
@@ -39,7 +39,7 @@ describe('tauri IPC wrappers', () => {
       projectId: null,
       model: null,
       images: null,
-      extendedThinking: false,
+      effort: null,
       documents: null,
     });
   });
@@ -47,16 +47,26 @@ describe('tauri IPC wrappers', () => {
   it('sendMessage() forwards every provided argument', () => {
     const images = [{ data: 'aaa', media_type: 'image/png' }];
     const documents = [{ data: 'bbb', media_type: 'application/pdf', name: 'f.pdf' }];
-    sendMessage('chat-1', 'hi', 'proj-1', 'claude-x', images, true, documents);
+    sendMessage('chat-1', 'hi', 'proj-1', 'claude-x', images, 'high', documents);
     expect(invokeMock).toHaveBeenCalledWith('send_message', {
       chatId: 'chat-1',
       content: 'hi',
       projectId: 'proj-1',
       model: 'claude-x',
       images,
-      extendedThinking: true,
+      effort: 'high',
       documents,
     });
+  });
+
+  it('getMcpConfig() asks for the profile\'s MCP config', () => {
+    getMcpConfig('p');
+    expect(invokeMock).toHaveBeenCalledWith('get_mcp_config', { profileId: 'p' });
+  });
+
+  it('saveMcpConfig() sends the text for the profile', () => {
+    saveMcpConfig('p', '{"mcpServers":{}}');
+    expect(invokeMock).toHaveBeenCalledWith('save_mcp_config', { profileId: 'p', config: '{"mcpServers":{}}' });
   });
 
   it('onStreamChunk delivers the event payload to the callback', () => {

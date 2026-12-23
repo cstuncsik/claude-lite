@@ -1,6 +1,6 @@
 import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
-import type { AuthKind, AuthStatus, Chat, Message, MessageImage, MessageDocument, PermissionMode, Profile, Project, ProjectSettings, StreamChunk } from './types';
+import type { AuthKind, AuthStatus, Chat, Effort, Message, MessageImage, MessageDocument, PermissionMode, Profile, Project, ProjectSettings, StreamChunk } from './types';
 
 // Profiles
 export const listProfiles = () => invoke<Profile[]>('list_profiles');
@@ -13,6 +13,10 @@ export const setProfileApiKey = (profileId: string, apiKey: string) =>
 export const deleteProfile = (profileId: string) => invoke('delete_profile', { profileId });
 export const profileStatus = (profileId: string) => invoke<AuthStatus>('profile_status', { profileId });
 export const loginProfile = (profileId: string) => invoke<AuthStatus>('login_profile', { profileId });
+// The profile's MCP servers as `{"mcpServers": {...}}` JSON text.
+export const getMcpConfig = (profileId: string) => invoke<string>('get_mcp_config', { profileId });
+export const saveMcpConfig = (profileId: string, config: string) =>
+  invoke('save_mcp_config', { profileId, config });
 
 // Projects
 export const listProjects = () => invoke<Project[]>('list_projects');
@@ -43,14 +47,14 @@ export const answerPermission = (chatId: string, requestId: string, allow: boole
 
 // Messages
 export const listMessages = (chatId: string) => invoke<Message[]>('list_messages', { chatId });
-export const sendMessage = (chatId: string, content: string, projectId?: string, model?: string, images?: MessageImage[], extendedThinking?: boolean, documents?: MessageDocument[]) =>
+export const sendMessage = (chatId: string, content: string, projectId?: string, model?: string, images?: MessageImage[], effort?: Effort, documents?: MessageDocument[]) =>
   invoke<Message>('send_message', {
     chatId,
     content,
     projectId: projectId || null,
     model: model || null,
     images: images || null,
-    extendedThinking: extendedThinking || false,
+    effort: effort || null,
     documents: documents || null
   });
 

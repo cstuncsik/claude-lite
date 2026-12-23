@@ -1,6 +1,6 @@
 use crate::db;
 use crate::db::models::{Chat, Message, ProjectSettings};
-use crate::engine::{self, build_content, Block, MessageContent, Session, Tools};
+use crate::engine::{self, build_content, MessageContent, Session, Tools};
 use crate::error::{AppError, Result};
 use crate::state::AppState;
 use std::path::PathBuf;
@@ -73,6 +73,20 @@ pub struct MessageDocument {
     name: String,
 }
 
+fn check_effort(effort: Option<&str>) -> Result<()> {
+    match effort {
+        Some(effort) if !engine::EFFORTS.contains(&effort) => Err(AppError {
+            message: format!("Unknown effort: {effort}"),
+        }),
+        _ => Ok(()),
+    }
+}
+
+/// What goes into `messages.blocks`: the turn as JSON when it has more than text.
+fn stored_blocks(blocks: &[engine::Block]) -> Result<Option<String>> {
+    Ok(engine::has_more_than_text(blocks).then(|| serde_json::to_string(blocks)).transpose()?)
+}
+
 #[tauri::command]
 pub async fn send_message(
     app: AppHandle,
@@ -82,9 +96,11 @@ pub async fn send_message(
     project_id: Option<String>,
     model: Option<String>,
     images: Option<Vec<MessageImage>>,
-    extended_thinking: Option<bool>,
+    effort: Option<String>,
     documents: Option<Vec<MessageDocument>>,
 ) -> Result<Message> {
+    check_effort(effort.as_deref())?;
+
     // A chat runs as the profile that owns it, whichever profile is on screen.
     let profile = state
         .engine_profile(&db::chat_profile_id(&state.db, &chat_id).await?)
@@ -123,7 +139,6 @@ pub async fn send_message(
     user_message.images = images_json;
     user_message.documents = documents_json;
     user_message.model = Some(settings.model.clone());
-    user_message.extended_thinking = Some(if extended_thinking.unwrap_or(false) { 1 } else { 0 });
     db::create_message(&state.db, user_message.clone()).await?;
 
     // The CLI keeps the history itself, in a session that shares the chat's id.
@@ -146,6 +161,7 @@ pub async fn send_message(
             &profile,
             &session,
             &settings.model,
+            effort.as_deref(),
             settings.system_prompt.as_deref(),
             &content,
             tools.as_mut(),
@@ -171,9 +187,7 @@ pub async fn send_message(
 
     // Save assistant message
     let mut assistant_message = Message::new_assistant(chat_id.clone(), engine::text_of(&blocks));
-    if blocks.iter().any(|block| matches!(block, Block::Tool { .. })) {
-        assistant_message.blocks = Some(serde_json::to_string(&blocks)?);
-    }
+    assistant_message.blocks = stored_blocks(&blocks)?;
     db::create_message(&state.db, assistant_message.clone()).await?;
 
     Ok(assistant_message)
@@ -229,10 +243,37 @@ pub async fn generate_title(
         &Session::Ephemeral,
         "haiku",
         None,
+        None,
         &MessageContent::Text(prompt),
         None,
         |_| {},
     )
     .await?;
     Ok(engine::text_of(&title).trim().to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::engine::Block;
+
+    #[test]
+    fn an_effort_the_cli_does_not_know_is_refused() {
+        assert_eq!(check_effort(Some("bogus")).unwrap_err().message, "Unknown effort: bogus");
+        for effort in ["low", "medium", "high", "xhigh", "max"] {
+            check_effort(Some(effort)).expect(effort);
+        }
+        check_effort(None).unwrap();
+    }
+
+    #[test]
+    fn only_a_turn_with_more_than_text_is_stored_as_blocks() {
+        let text = || Block::Text { text: "hi".into() };
+        let thinking = Block::Thinking { text: "hm".into() };
+        assert_eq!(
+            stored_blocks(&[thinking, text()]).unwrap().as_deref(),
+            Some(r#"[{"type":"thinking","text":"hm"},{"type":"text","text":"hi"}]"#)
+        );
+        assert_eq!(stored_blocks(&[text()]).unwrap(), None);
+    }
 }

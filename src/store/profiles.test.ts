@@ -10,6 +10,8 @@ vi.mock('../lib/tauri', () => ({
   profileStatus: vi.fn(),
   loginProfile: vi.fn(),
   setProfileApiKey: vi.fn(),
+  getMcpConfig: vi.fn(),
+  saveMcpConfig: vi.fn(),
   listProjects: vi.fn(),
   listChats: vi.fn(),
   listMessages: vi.fn(),
@@ -21,6 +23,7 @@ import { useProjectsStore } from './projects';
 import { useChatsStore } from './chats';
 
 const initialState = useProfilesStore.getState();
+const initialChats = useChatsStore.getState();
 
 const home: Profile = { id: 'home', name: 'Home', auth_kind: 'subscription', created_at: '' };
 const work: Profile = { id: 'work', name: 'Work', auth_kind: 'api_key', created_at: '' };
@@ -28,6 +31,7 @@ const work: Profile = { id: 'work', name: 'Work', auth_kind: 'api_key', created_
 beforeEach(() => {
   vi.clearAllMocks();
   useProfilesStore.setState(initialState, true);
+  useChatsStore.setState(initialChats, true);
   vi.mocked(api.listProjects).mockResolvedValue([]);
   vi.mocked(api.listChats).mockResolvedValue([]);
   vi.mocked(api.profileStatus).mockResolvedValue({ loggedIn: true });
@@ -95,5 +99,69 @@ describe('useProfilesStore', () => {
     const s = useProfilesStore.getState();
     expect(s.error).toBe('Login timed out');
     expect(s.isBusy).toBe(false);
+  });
+
+  describe('MCP config', () => {
+    const text = '{"mcpServers":{"echo":{"command":"node"}}}';
+    const warnings = { c1: [{ name: 'broken', status: 'failed' }] };
+
+    beforeEach(() => {
+      useProfilesStore.setState({ profiles: [home, work], currentId: 'home' });
+      useChatsStore.setState({ mcpServers: warnings });
+    });
+
+    it('loads the current profile\'s text', async () => {
+      vi.mocked(api.getMcpConfig).mockResolvedValue(text);
+
+      expect(await useProfilesStore.getState().loadMcpConfig()).toBe(text);
+      expect(api.getMcpConfig).toHaveBeenCalledWith('home');
+    });
+
+    it('loads nothing and shows the error when reading fails', async () => {
+      vi.mocked(api.getMcpConfig).mockRejectedValue('IO error');
+
+      expect(await useProfilesStore.getState().loadMcpConfig()).toBeNull();
+      expect(useProfilesStore.getState().error).toBe('IO error');
+    });
+
+    it('drops text that arrives after the profile changed', async () => {
+      vi.mocked(api.getMcpConfig).mockImplementation(async () => {
+        useProfilesStore.setState({ currentId: 'work' });
+        return text;
+      });
+
+      expect(await useProfilesStore.getState().loadMcpConfig()).toBeNull();
+    });
+
+    it('saves the text for the current profile', async () => {
+      vi.mocked(api.saveMcpConfig).mockResolvedValue(undefined);
+
+      expect(await useProfilesStore.getState().saveMcpConfig(text)).toBe(true);
+      expect(api.saveMcpConfig).toHaveBeenCalledWith('home', text);
+    });
+
+    it('clears the chats\' server warnings after a save', async () => {
+      vi.mocked(api.saveMcpConfig).mockResolvedValue(undefined);
+
+      await useProfilesStore.getState().saveMcpConfig(text);
+
+      expect(useChatsStore.getState().mcpServers).toEqual({});
+    });
+
+    it('reports a refused save and keeps the server warnings', async () => {
+      vi.mocked(api.saveMcpConfig).mockRejectedValue('Server "echo": unknown type');
+
+      expect(await useProfilesStore.getState().saveMcpConfig(text)).toBe(false);
+      expect(useProfilesStore.getState().error).toBe('Server "echo": unknown type');
+      expect(useChatsStore.getState().mcpServers).toEqual(warnings);
+    });
+
+    it('does not report a save as done once the profile changed', async () => {
+      vi.mocked(api.saveMcpConfig).mockImplementation(async () => {
+        useProfilesStore.setState({ currentId: 'work' });
+      });
+
+      expect(await useProfilesStore.getState().saveMcpConfig(text)).toBe(false);
+    });
   });
 });

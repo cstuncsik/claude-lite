@@ -38,6 +38,74 @@ describe('ChatView', () => {
     expect(screen.queryByText('ignored when blocks exist')).not.toBeInTheDocument();
   });
 
+  it('shows stored thinking collapsed, above the answer', () => {
+    const blocks: Block[] = [{ type: 'thinking', text: 'Ben has the dog.' }, { type: 'text', text: 'Ann owns the fish.' }];
+    useChatsStore.setState({
+      currentChat: chat,
+      messages: [{ id: 'm', chat_id: 'c1', role: 'assistant', content: 'Ann owns the fish.', blocks: JSON.stringify(blocks), created_at: '' }],
+    });
+
+    render(<ChatView />);
+
+    const thinking = screen.getByText('Thinking').closest('details')!;
+    expect(thinking.open).toBe(false);
+    expect(thinking).toHaveTextContent('Ben has the dog.');
+    expect(screen.getByText('Ann owns the fish.')).toBeVisible();
+  });
+
+  it('says thinking while the running turn thinks', () => {
+    useChatsStore.setState({ currentChat: chat, isSending: true, streamingChatId: 'c1', streamingBlocks: [{ type: 'thinking', text: 'hm' }] });
+
+    render(<ChatView />);
+
+    expect(screen.getByText('thinking...')).toBeInTheDocument();
+  });
+
+  it('says typing once the answer starts', () => {
+    useChatsStore.setState({
+      currentChat: chat,
+      isSending: true,
+      streamingChatId: 'c1',
+      streamingBlocks: [{ type: 'thinking', text: 'hm' }, { type: 'text', text: 'Hi' }],
+    });
+
+    render(<ChatView />);
+
+    expect(screen.getByText('typing...')).toBeInTheDocument();
+    expect(screen.queryByText('thinking...')).not.toBeInTheDocument();
+  });
+
+  it('stops saying thinking after a failed turn', () => {
+    useChatsStore.setState({ currentChat: chat, isSending: false, streamingChatId: 'c1', streamingBlocks: [{ type: 'thinking', text: 'hm' }] });
+
+    render(<ChatView />);
+
+    expect(screen.getByText('typing...')).toBeInTheDocument();
+    expect(screen.queryByText('thinking...')).not.toBeInTheDocument();
+  });
+
+  it('names the MCP servers that are not connected', () => {
+    const servers = [{ name: 'echo', status: 'connected' }, { name: 'broken', status: 'failed' }];
+    useChatsStore.setState({ currentChat: chat, mcpServers: { c1: servers } });
+
+    render(<ChatView />);
+
+    const status = screen.getByRole('status');
+    expect(status).toHaveTextContent('MCP servers: broken (failed)');
+    expect(status).not.toHaveTextContent('echo');
+  });
+
+  it('keeps one chat\'s MCP warning out of another chat', () => {
+    useChatsStore.setState({
+      currentChat: { ...chat, id: 'c2' },
+      mcpServers: { c1: [{ name: 'broken', status: 'failed' }] },
+    });
+
+    render(<ChatView />);
+
+    expect(screen.getByRole('status')).toBeEmptyDOMElement();
+  });
+
   it('shows a permission request with its whole input and sends the answer', async () => {
     vi.mocked(api.answerPermission).mockResolvedValue(undefined);
     const input = { file_path: '/work/app/bye.txt', content: 'bye' };
