@@ -3,6 +3,7 @@
 use crate::db;
 use crate::db::models::Profile;
 use crate::error::{AppError, Result};
+use crate::state::AppState;
 use sqlx::SqlitePool;
 use tauri::{AppHandle, Manager, Runtime, WebviewUrl, WebviewWindowBuilder};
 use tauri_plugin_dialog::{DialogExt, MessageDialogKind};
@@ -72,9 +73,116 @@ pub fn report(app: &AppHandle, message: &str, exit: bool) {
     });
 }
 
+/// The name given with `--profile <name>` or `--profile=<name>`. The first one counts.
+pub fn profile_arg(args: &[String]) -> Result<Option<&str>> {
+    for (i, arg) in args.iter().enumerate() {
+        if let Some(name) = arg.strip_prefix("--profile=") {
+            return Ok(Some(name));
+        }
+        if arg == "--profile" {
+            return match args.get(i + 1) {
+                Some(name) => Ok(Some(name)),
+                None => Err(AppError {
+                    message: "--profile needs a profile name".to_string(),
+                }),
+            };
+        }
+    }
+    Ok(None)
+}
+
+/// The profile a launch asks for: the named one, or without the flag the last used.
+pub async fn launch_profile(pool: &SqlitePool, args: &[String]) -> Result<Profile> {
+    let Some(name) = profile_arg(args)? else {
+        let last_used = db::last_used_profile(pool, None).await?;
+        return Ok(last_used.expect("init_db leaves at least one profile"));
+    };
+    let named = db::list_profiles(pool).await?.into_iter().find(|profile| profile.name == name);
+    // Never another profile instead: the user would be working under the wrong account.
+    named.ok_or_else(|| AppError {
+        message: format!("No profile named \"{name}\""),
+    })
+}
+
+/// Opens the window a launch asks for, at startup and when a second launch hands over.
+pub async fn open_for_args(app: &AppHandle, args: &[String]) -> Result<()> {
+    // A second launch can arrive before setup has managed the state.
+    let state = app.try_state::<AppState>().ok_or_else(|| AppError {
+        message: "claude-lite is still starting, try again".to_string(),
+    })?;
+    let profile = launch_profile(&state.db, args).await?;
+    open(app, &state.db, &profile).await
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn args(args: &[&str]) -> Vec<String> {
+        args.iter().map(|arg| arg.to_string()).collect()
+    }
+
+    #[test]
+    fn the_profile_flag_gives_the_name_that_follows_it() {
+        assert_eq!(profile_arg(&args(&["app"])).unwrap(), None);
+        assert_eq!(profile_arg(&args(&["app", "--other"])).unwrap(), None);
+        assert_eq!(profile_arg(&args(&["app", "--profile", "Work"])).unwrap(), Some("Work"));
+        assert_eq!(profile_arg(&args(&["app", "--profile=Work"])).unwrap(), Some("Work"));
+        let twice = args(&["app", "--profile", "Work", "--profile=Home"]);
+        assert_eq!(profile_arg(&twice).unwrap(), Some("Work"));
+    }
+
+    #[test]
+    fn profile_without_a_value_is_an_error() {
+        let message = profile_arg(&args(&["app", "--profile"])).unwrap_err().message;
+        assert_eq!(message, "--profile needs a profile name");
+    }
+
+    /// Default and Work, with Default used last although Work is the newer one.
+    async fn default_and_work() -> (SqlitePool, std::path::PathBuf, Profile, Profile) {
+        let (pool, path) = temp_pool().await;
+        let default = db::list_profiles(&pool).await.unwrap().remove(0);
+        let work = db::create_profile(&pool, "Work", "api_key").await.unwrap();
+        db::touch_profile(&pool, &default.id).await.unwrap();
+        (pool, path, default, work)
+    }
+
+    #[tokio::test]
+    async fn without_the_flag_the_last_used_profile_opens() {
+        let (pool, path, default, _) = default_and_work().await;
+
+        assert_eq!(launch_profile(&pool, &args(&["app"])).await.unwrap().id, default.id);
+
+        pool.close().await;
+        std::fs::remove_file(path).ok();
+    }
+
+    #[tokio::test]
+    async fn the_profile_flag_opens_the_profile_with_that_name() {
+        let (pool, path, _, work) = default_and_work().await;
+
+        for flag in [args(&["app", "--profile", "Work"]), args(&["app", "--profile=Work"])] {
+            assert_eq!(launch_profile(&pool, &flag).await.unwrap().id, work.id);
+        }
+
+        pool.close().await;
+        std::fs::remove_file(path).ok();
+    }
+
+    #[tokio::test]
+    async fn an_unknown_profile_name_is_an_error() {
+        let (pool, path, _, _) = default_and_work().await;
+
+        let unknown = args(&["app", "--profile", "Nope"]);
+        assert_eq!(launch_profile(&pool, &unknown).await.unwrap_err().message, r#"No profile named "Nope""#);
+        for name in ["work", ""] {
+            assert!(launch_profile(&pool, &args(&["app", "--profile", name])).await.is_err(), "{name:?}");
+        }
+        assert!(launch_profile(&pool, &args(&["app", "--profile"])).await.is_err());
+
+        pool.close().await;
+        std::fs::remove_file(path).ok();
+    }
 
     async fn temp_pool() -> (SqlitePool, std::path::PathBuf) {
         let path = std::env::temp_dir().join(format!("claude-lite-test-{}.db", uuid::Uuid::new_v4()));

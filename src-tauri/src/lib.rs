@@ -11,6 +11,15 @@ use tauri::Manager;
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
+        // First, so a second launch hands its arguments over before anything else starts.
+        .plugin(tauri_plugin_single_instance::init(|app, args, _cwd| {
+            let app = app.clone();
+            tauri::async_runtime::spawn(async move {
+                if let Err(e) = windows::open_for_args(&app, &args).await {
+                    windows::report(&app, &e.message, false);
+                }
+            });
+        }))
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_dialog::init())
         .setup(|app| {
@@ -27,19 +36,15 @@ pub fn run() {
                 let pool = db::init_db(db_path.clone()).await
                     .unwrap_or_else(|e| panic!("Failed to initialize database at {:?}: {}", db_path, e));
                 app_handle.manage(AppState {
-                    db: pool.clone(),
+                    db: pool,
                     profiles_dir: app_dir.join("profiles"),
                     answers: Default::default(),
                     deleting: Default::default(),
                 });
-                let profile = db::last_used_profile(&pool, None)
-                    .await
-                    .ok()
-                    .flatten()
-                    .expect("init_db leaves at least one profile");
-                windows::open(&app_handle, &pool, &profile)
-                    .await
-                    .unwrap_or_else(|e| panic!("Failed to open the window: {}", e.message));
+                let args: Vec<String> = std::env::args().collect();
+                if let Err(e) = windows::open_for_args(&app_handle, &args).await {
+                    windows::report(&app_handle, &e.message, true);
+                }
             });
 
             Ok(())
