@@ -1,0 +1,35 @@
+src-tauri/src/windows.rs
+  s_65f4917ba37bd6::t_61c07b402804d2 45-52,73-74,111-156
+  s_65f4917ba37bd6::t_9b2d4c468402a3 8,53-72
+  s_65f4917ba37bd6::t_2979737a289716 157
+src-tauri/src/state.rs
+  s_65f4917ba37bd6::t_9b2d4c468402a3 16-17
+src/store/profiles.test.ts
+  s_65f4917ba37bd6::t_61c07b402804d2 119,121,125-127
+src-tauri/src/commands/profiles.rs
+  s_65f4917ba37bd6::t_9b2d4c468402a3 75,77-82,88,92-100,102-103,105-107,116,124,309
+  s_65f4917ba37bd6::t_61c07b402804d2 73-74,76,83-84,290-308
+  s_65f4917ba37bd6::t_1a436054ac253b 310
+src-tauri/src/commands/chat.rs
+  s_65f4917ba37bd6::t_61c07b402804d2 7,11,97-99,122-123,293-297,308-351
+  s_65f4917ba37bd6::t_9b2d4c468402a3 9-10,100-121,127,199,201,212-213,283-285
+  s_65f4917ba37bd6::t_453af73c0c6f12 352
+src-tauri/src/lib.rs
+  s_65f4917ba37bd6::t_9b2d4c468402a3 33
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "70066bb504f7797e5713dd50f83bd73518accf30",
+  "prompts": {},
+  "sessions": {
+    "s_65f4917ba37bd6": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "10ba74b2-8430-4b2d-925b-fda3aaf9d118",
+        "model": "claude-fable-5-2"
+      },
+      "human_author": "Csaba Tuncsik <csaba.tuncsik@gmail.com>"
+    }
+  }
+}
