@@ -24,4 +24,15 @@ describe('App', () => {
 
     await waitFor(() => expect(useProfilesStore.getState().profiles).toEqual([work]));
   });
+
+  it('stops both listeners when it unmounts', async () => {
+    const [stopChunks, stopProfiles] = [vi.fn(), vi.fn()];
+    vi.mocked(api.onStreamChunk).mockResolvedValue(stopChunks);
+    vi.mocked(api.onProfilesChanged).mockResolvedValue(stopProfiles);
+
+    render(<App />).unmount();
+
+    await waitFor(() => expect(stopChunks).toHaveBeenCalledTimes(1));
+    expect(stopProfiles).toHaveBeenCalledTimes(1);
+  });
 });

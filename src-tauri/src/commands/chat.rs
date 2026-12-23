@@ -111,6 +111,9 @@ async fn chat_profile(state: &AppState, window_label: &str, chat_id: &str) -> Re
     state.engine_profile(&profile_id).await
 }
 
+/// How often a running turn asks whether its window is still there.
+pub(super) const WINDOW_CHECK: std::time::Duration = std::time::Duration::from_millis(100);
+
 /// Runs a turn until it is done or its window is gone, whichever comes first. A turn that is
 /// dropped takes its CLI process with it.
 // ponytail: asks every 100 ms instead of listening for the window's Destroyed event: the runtime
@@ -119,7 +122,7 @@ async fn chat_profile(state: &AppState, window_label: &str, chat_id: &str) -> Re
 async fn until_closed<T>(is_open: impl Fn() -> bool, turn: impl Future<Output = Result<T>>) -> Result<T> {
     let closed = async {
         while is_open() {
-            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+            tokio::time::sleep(WINDOW_CHECK).await;
         }
     };
     tokio::select! {
@@ -364,6 +367,16 @@ mod tests {
         assert_eq!(until_closed(|| true, async { Ok(7) }).await.unwrap(), 7);
         let failed: Result<()> = Err(AppError { message: "Not logged in".to_string() });
         assert_eq!(until_closed(|| true, async { failed }).await.unwrap_err().message, "Not logged in");
+    }
+
+    #[tokio::test]
+    async fn a_turn_longer_than_one_check_of_its_open_window_still_finishes() {
+        let turn = async {
+            tokio::time::sleep(WINDOW_CHECK * 3).await;
+            Ok(7)
+        };
+
+        assert_eq!(until_closed(|| true, turn).await.unwrap(), 7);
     }
 
     #[tokio::test]

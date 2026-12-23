@@ -112,10 +112,9 @@ describe('ProfileSwitcher windows', () => {
   });
 
   it('Delete removes this window\'s profile, whatever the dropdown shows', async () => {
-    vi.mocked(api.listProfiles).mockResolvedValue([home, work, side]);
     render(<ProfileSwitcher />);
 
-    await userEvent.selectOptions(await screen.findByRole('combobox', { name: 'Other profile' }), 'side');
+    await userEvent.selectOptions(await others(), 'side');
     await userEvent.click(screen.getByRole('button', { name: 'Delete profile' }));
     await userEvent.click(screen.getByRole('button', { name: 'Delete' }));
 

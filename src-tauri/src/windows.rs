@@ -29,7 +29,8 @@ fn title(profile_name: &str) -> String {
     format!("{profile_name} - claude-lite")
 }
 
-/// Opens the profile's window, or brings the one it already has to the front.
+/// Opens the profile's window, or brings the one it already has to the front. The caller holds
+/// `AppState::deleting`, so the profile is not on its way out.
 pub async fn open<R: Runtime>(
     app: &AppHandle<R>,
     pool: &SqlitePool,
@@ -74,7 +75,8 @@ pub fn report(app: &AppHandle, message: &str, exit: bool) {
     let handle = app.clone();
     app.dialog().message(message).kind(MessageDialogKind::Error).show(move |_| {
         if exit && handle.webview_windows().is_empty() {
-            handle.exit(1);
+            // Not `handle.exit(1)`: under `Builder::run` its code is dropped and the app exits 0.
+            std::process::exit(1);
         }
     });
 }
@@ -111,7 +113,7 @@ pub async fn launch_profile(pool: &SqlitePool, args: &[String]) -> Result<Profil
 }
 
 /// Opens the window a launch asks for, at startup and when a second launch hands over.
-pub async fn open_for_args(app: &AppHandle, args: &[String]) -> Result<()> {
+pub async fn open_for_args<R: Runtime>(app: &AppHandle<R>, args: &[String]) -> Result<()> {
     // A second launch can arrive before setup has managed the state.
     let state = app.try_state::<AppState>().ok_or_else(|| AppError {
         message: "claude-lite is still starting, try again".to_string(),
@@ -234,6 +236,35 @@ mod tests {
             open(app.handle(), &pool, profile).await.unwrap();
             assert_eq!(launch_profile(&pool, &plain).await.unwrap().id, profile.id);
         }
+
+        pool.close().await;
+        std::fs::remove_file(path).ok();
+    }
+
+    #[tokio::test]
+    async fn a_launch_waits_for_a_running_delete_and_needs_a_started_app() {
+        let (pool, path, default, _) = default_and_work().await;
+        let app = tauri::test::mock_app();
+        let message = open_for_args(app.handle(), &args(&["app"])).await.unwrap_err().message;
+        assert_eq!(message, "claude-lite is still starting, try again");
+
+        app.manage(AppState {
+            db: pool.clone(),
+            profiles_dir: path.with_extension("profiles"),
+            answers: Default::default(),
+            deleting: Default::default(),
+        });
+        let state = app.state::<AppState>();
+        let deleting = state.deleting.lock().await;
+        let plain = args(&["app"]);
+        let mut launch = std::pin::pin!(open_for_args(app.handle(), &plain));
+        let waited = tokio::time::timeout(std::time::Duration::from_millis(50), &mut launch).await;
+        assert!(waited.is_err(), "the launch did not wait for the delete");
+        assert!(app.webview_windows().is_empty());
+
+        drop(deleting);
+        launch.await.unwrap();
+        assert!(app.get_webview_window(&label(&default.id)).is_some());
 
         pool.close().await;
         std::fs::remove_file(path).ok();

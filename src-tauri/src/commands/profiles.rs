@@ -100,6 +100,9 @@ pub async fn delete_profile(
     let (profile, takeover) = deletable(&state.db, &profile_id).await?;
     // First, so the window's turns end before its config dir goes.
     windows::close(&app, &state.db, &profile_id, &takeover).await?;
+    // ponytail: waits out a few of the turns' window checks instead of counting the window's
+    // turns. Count them if a CLI process is ever seen to outlive this.
+    tokio::time::sleep(super::chat::WINDOW_CHECK * 3).await;
     // Only a profile's own window offers the delete, and it is gone by now: nothing else would
     // show a failure.
     remove_profile(&state, &profile).await.inspect_err(|e| windows::report(&app, &e.message, false))?;
@@ -112,12 +115,13 @@ async fn remove_profile(state: &AppState, profile: &Profile) -> Result<()> {
     let profile_id = &profile.id;
     let config_dir = state.config_dir(profile_id);
     if profile.auth_kind == "subscription" && config_dir.exists() {
-        // Best effort: drops the CLI's own keychain entry for this config dir.
-        let _ = engine::logout(&engine::Profile {
+        // Best effort: drops the CLI's own keychain entry for this config dir. With a limit: a
+        // delete holds the lock that every window open waits for.
+        let profile = engine::Profile {
             config_dir: config_dir.clone(),
             api_key: None,
-        })
-        .await;
+        };
+        let _ = tokio::time::timeout(std::time::Duration::from_secs(30), engine::logout(&profile)).await;
     }
     match api_key_entry(profile_id)?.delete_credential() {
         Ok(()) | Err(keyring::Error::NoEntry) => {}
