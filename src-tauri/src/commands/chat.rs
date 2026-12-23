@@ -6,9 +6,8 @@ use crate::state::AppState;
 use crate::windows;
 use std::future::Future;
 use std::path::PathBuf;
-use std::sync::Arc;
-use tauri::{Emitter, Manager, Runtime, State, WebviewWindow, WindowEvent};
-use tokio::sync::{mpsc, Notify};
+use tauri::{Emitter, Manager, Runtime, State, WebviewWindow};
+use tokio::sync::mpsc;
 
 #[derive(Clone, serde::Serialize)]
 struct StreamChunk<'a> {
@@ -17,8 +16,9 @@ struct StreamChunk<'a> {
     event: &'a engine::Event,
 }
 
-/// Sends a turn's event to the chat's window only: text, tool inputs and permission prompts
-/// belong to one profile.
+/// Addresses a turn's event to the chat's window: text, tool inputs and permission prompts
+/// belong to one profile. Other windows are kept out because the frontend listens with that
+/// target (`onStreamChunk`).
 fn emit_chunk<R: Runtime>(window: &WebviewWindow<R>, chat_id: &str, event: &engine::Event) {
     let _ = window.emit_to(window.label(), "stream_chunk", StreamChunk { chat_id, event });
 }
@@ -111,31 +111,30 @@ async fn chat_profile(state: &AppState, window_label: &str, chat_id: &str) -> Re
     state.engine_profile(&profile_id).await
 }
 
-/// Runs a turn until it is done or its window is closed, whichever comes first. A turn that is
+/// Runs a turn until it is done or its window is gone, whichever comes first. A turn that is
 /// dropped takes its CLI process with it.
-async fn until_closed<T>(closed: &Notify, turn: impl Future<Output = Result<T>>) -> Result<T> {
+// ponytail: asks every 100 ms instead of listening for the window's Destroyed event: the runtime
+// drops, without a word, a listener added while the window is closing. A window closed and
+// opened again within that time keeps its turn.
+async fn until_closed<T>(is_open: impl Fn() -> bool, turn: impl Future<Output = Result<T>>) -> Result<T> {
+    let closed = async {
+        while is_open() {
+            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        }
+    };
     tokio::select! {
-        _ = closed.notified() => Err(AppError {
+        // In this order, so a turn in a window that is already gone never starts the CLI.
+        biased;
+        _ = closed => Err(AppError {
             message: "The window was closed".to_string(),
         }),
         result = turn => result,
     }
 }
 
-/// Fires when the window is destroyed: closed by the user, or by a delete of its profile.
-fn closed(window: &WebviewWindow) -> Arc<Notify> {
-    let closed = Arc::new(Notify::new());
-    let fire = closed.clone();
-    // notify_one keeps a permit, so a destroy before the turn is first polled is not lost.
-    window.on_window_event(move |event| {
-        if matches!(event, WindowEvent::Destroyed) {
-            fire.notify_one();
-        }
-    });
-    if window.app_handle().get_webview_window(window.label()).is_none() {
-        closed.notify_one();
-    }
-    closed
+/// False once the window is gone: closed by the user, or by a delete of its profile.
+fn is_open(window: &WebviewWindow) -> impl Fn() -> bool + '_ {
+    || window.app_handle().get_webview_window(window.label()).is_some()
 }
 
 #[tauri::command]
@@ -209,7 +208,6 @@ pub async fn send_message(
 
     // Stream response from Claude
     state.answers.lock().unwrap().insert(chat_id.clone(), answer);
-    let closed = closed(&window);
     let result = loop {
         let turn = engine::run(
             &profile,
@@ -221,7 +219,7 @@ pub async fn send_message(
             tools.as_mut(),
             |event| emit_chunk(&window, &chat_id, event),
         );
-        let result = until_closed(&closed, turn).await;
+        let result = until_closed(is_open(&window), turn).await;
         match result {
             // A chat with messages but no CLI session: it predates the CLI engine, or its first
             // turn never reached the CLI. Start its session now; Claude will not see the
@@ -294,7 +292,7 @@ pub async fn generate_title(
     let profile = chat_profile(&state, window.label(), &chat_id).await?;
     let content = MessageContent::Text(prompt);
     let turn = engine::run(&profile, &Session::Ephemeral, "haiku", None, None, &content, None, |_| {});
-    let title = until_closed(&closed(&window), turn).await?;
+    let title = until_closed(is_open(&window), turn).await?;
     Ok(engine::text_of(&title).trim().to_string())
 }
 
@@ -331,35 +329,41 @@ mod tests {
 
     #[tokio::test]
     async fn a_turn_ends_when_its_window_is_closed() {
-        let closed = Arc::new(Notify::new());
+        let open = Arc::new(AtomicBool::new(true));
         let dropped = Arc::new(AtomicBool::new(false));
-        let fire = closed.clone();
-        tokio::spawn(async move { fire.notify_one() });
+        let close = open.clone();
+        tokio::spawn(async move { close.store(false, Ordering::SeqCst) });
 
-        let result = timeout(SECOND, until_closed(&closed, endless_turn(dropped.clone()))).await;
+        let turn = endless_turn(dropped.clone());
+        let result = timeout(SECOND, until_closed(|| open.load(Ordering::SeqCst), turn)).await;
 
         let message = result.expect("the turn outlived its window").unwrap_err().message;
         assert_eq!(message, "The window was closed");
         assert!(dropped.load(Ordering::SeqCst));
     }
 
+    // Run many times: without the fixed order, the turn would start in about half of them.
     #[tokio::test]
-    async fn a_turn_ends_at_once_in_a_window_that_was_closed_before_it_started() {
-        let closed = Notify::new();
-        closed.notify_one();
+    async fn a_turn_never_starts_in_a_window_that_is_already_closed() {
+        for _ in 0..50 {
+            let started = AtomicBool::new(false);
+            let turn = async {
+                started.store(true, Ordering::SeqCst);
+                Ok(())
+            };
 
-        let result = timeout(SECOND, until_closed(&closed, endless_turn(Default::default()))).await;
+            let message = until_closed(|| false, turn).await.unwrap_err().message;
 
-        assert!(result.expect("the turn outlived its window").is_err());
+            assert_eq!(message, "The window was closed");
+            assert!(!started.load(Ordering::SeqCst));
+        }
     }
 
     #[tokio::test]
     async fn a_turn_in_an_open_window_gives_its_own_result() {
-        let closed = Notify::new();
-
-        assert_eq!(until_closed(&closed, async { Ok(7) }).await.unwrap(), 7);
+        assert_eq!(until_closed(|| true, async { Ok(7) }).await.unwrap(), 7);
         let failed: Result<()> = Err(AppError { message: "Not logged in".to_string() });
-        assert_eq!(until_closed(&closed, async { failed }).await.unwrap_err().message, "Not logged in");
+        assert_eq!(until_closed(|| true, async { failed }).await.unwrap_err().message, "Not logged in");
     }
 
     #[tokio::test]
@@ -388,7 +392,10 @@ mod tests {
             let message = chat_profile(&state, window, chat).await.err().unwrap().message;
             assert_eq!(message, "This chat belongs to another profile");
         }
-        assert!(chat_profile(&state, "main", &chat_h).await.is_err());
+        let profile = chat_profile(&state, &work_window, &chat_w).await.ok().unwrap();
+        assert_eq!(profile.config_dir, temp.join("profiles").join(&work));
+        let message = chat_profile(&state, "main", &chat_h).await.err().unwrap().message;
+        assert_eq!(message, "This window does not belong to a profile");
         assert!(chat_profile(&state, &home_window, "nope").await.is_err());
 
         state.db.close().await;
