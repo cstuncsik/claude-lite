@@ -197,14 +197,21 @@ fn read_mcp_config(config_dir: &Path) -> Result<String> {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
             Ok("{\n  \"mcpServers\": {}\n}".to_string())
         }
-        text => Ok(text?),
+        text => {
+            let text = text?;
+            // Another editor's byte order mark: a turn refuses it, so the editor drops it.
+            Ok(text.strip_prefix('\u{feff}').unwrap_or(&text).to_string())
+        }
     }
 }
 
 fn write_mcp_config(config_dir: &Path, text: &str) -> Result<()> {
     validate_mcp_config(text)?;
     std::fs::create_dir_all(config_dir)?;
-    engine::write_private(&config_dir.join(engine::MCP_FILE), text)
+    engine::write_private(&config_dir.join(engine::MCP_FILE), text)?;
+    // The next folder turn rebuilds it. Until then it would keep what was just removed here.
+    let _ = std::fs::remove_file(config_dir.join(engine::MCP_RUN_FILE));
+    Ok(())
 }
 
 /// The profile's MCP servers as JSON text, for the editor.
@@ -382,10 +389,40 @@ mod tests {
         let good = r#"{"mcpServers":{}}"#;
         write_mcp_config(&dir, good).unwrap();
 
+        let run_file = dir.join("claude-lite-mcp.run.json");
+        std::fs::write(&run_file, good).unwrap();
+
         assert!(write_mcp_config(&dir, "not json").is_err());
 
         assert_eq!(read_mcp_config(&dir).unwrap(), good);
         assert!(!dir.join("claude-lite-mcp.json.tmp").exists());
+        assert!(run_file.exists());
+        std::fs::remove_dir_all(dir).ok();
+    }
+
+    // What a turn runs from is rebuilt from the new config: the old one, with any token or
+    // server just removed in the editor, does not stay on disk.
+    #[test]
+    fn a_save_removes_the_run_file_built_from_the_old_config() {
+        let dir = temp_dir();
+        std::fs::create_dir_all(&dir).unwrap();
+        let run_file = dir.join("claude-lite-mcp.run.json");
+        std::fs::write(&run_file, r#"{"mcpServers":{"old":{"command":"node"}}}"#).unwrap();
+
+        write_mcp_config(&dir, r#"{"mcpServers":{}}"#).unwrap();
+
+        assert!(!run_file.exists());
+        std::fs::remove_dir_all(dir).ok();
+    }
+
+    #[test]
+    fn a_config_saved_with_a_byte_order_mark_opens_without_it() {
+        let dir = temp_dir();
+        std::fs::create_dir_all(&dir).unwrap();
+        let text = r#"{"mcpServers":{"echo":{"command":"node"}}}"#;
+        std::fs::write(dir.join("claude-lite-mcp.json"), format!("\u{feff}{text}")).unwrap();
+
+        assert_eq!(read_mcp_config(&dir).unwrap(), text);
         std::fs::remove_dir_all(dir).ok();
     }
 

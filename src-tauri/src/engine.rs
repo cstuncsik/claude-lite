@@ -38,7 +38,7 @@ pub const EFFORTS: [&str; 5] = ["low", "medium", "high", "xhigh", "max"];
 pub const MCP_FILE: &str = "claude-lite-mcp.json";
 
 /// What the CLI is given instead: the same servers, each stdio one made to start in `MCP_CWD`.
-const MCP_RUN_FILE: &str = "claude-lite-mcp.run.json";
+pub const MCP_RUN_FILE: &str = "claude-lite-mcp.run.json";
 
 /// Where the profile's stdio MCP servers start, in its `config_dir`.
 const MCP_CWD: &str = "mcp-cwd";
@@ -365,11 +365,15 @@ pub fn write_private(path: &Path, text: &str) -> Result<()> {
 
 /// The profile's MCP config with every stdio server made to start in `dir`. The CLI starts
 /// them in the chat's project folder, where `npx <pkg>` or `python3 -m <mod>` would run the
-/// project's own code. None when `text` is not JSON.
+/// project's own code. A `headersHelper` is dropped from every server: it is a command line
+/// the CLI would run in that folder too. None when `text` is not JSON.
 fn mcp_run_config(text: &str, dir: &Path) -> Option<String> {
     let config: Value = serde_json::from_str(text).ok()?;
     let mut servers = config["mcpServers"].as_object().cloned().unwrap_or_default();
     for server in servers.values_mut() {
+        if let Some(server) = server.as_object_mut() {
+            server.remove("headersHelper");
+        }
         let stdio = server.get("type").is_none_or(|kind| kind == "stdio");
         let Some(command) = server["command"].as_str().filter(|_| stdio) else {
             continue;
@@ -436,7 +440,11 @@ fn turn_command(
                 Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
                     let _ = std::fs::remove_file(&run_file);
                 }
-                Err(e) => return Err(e.into()),
+                Err(e) => {
+                    return Err(AppError {
+                        message: format!("Could not read the MCP config: {e}"),
+                    })
+                }
                 // ponytail: unix only. Elsewhere servers still start in the project folder.
                 Ok(_) if !cfg!(unix) => {
                     cmd.arg("--mcp-config").arg(file);
@@ -1004,7 +1012,7 @@ mod tests {
         }
         // Not UTF-8: unreadable is not the same as absent.
         std::fs::write(&file, [0xff, 0xfe, b'{', b'}']).unwrap();
-        refusal();
+        assert!(refusal().starts_with("Could not read the MCP config: "), "{}", refusal());
         std::fs::remove_dir_all(temp).ok();
     }
 
@@ -1067,6 +1075,18 @@ mod tests {
         assert_eq!(run(r#"{"mcpServers":{},"other":{"command":"x"}}"#), empty);
         assert_eq!(run("{}"), empty);
         assert_eq!(run(r#"{"mcpServers":[]}"#), empty);
+        // A helper command never reaches the CLI, which would run it in the project folder.
+        let helper = json!({ "mcpServers": {
+            "web": { "type": "http", "url": "https://x", "headers": { "A": "b" }, "headersHelper": "./token" },
+            "echo": { "command": "node", "headersHelper": "./token" },
+        } });
+        assert_eq!(
+            run(&helper.to_string()),
+            json!({ "mcpServers": {
+                "web": { "type": "http", "url": "https://x", "headers": { "A": "b" } },
+                "echo": { "command": "/bin/sh", "args": ["-c", cd, "sh", "/p/mcp cwd", "node"] },
+            } })
+        );
         // Entries that are not objects are not servers the CLI starts: they stay as they are.
         let odd = json!({ "mcpServers": { "x": "node", "y": null } });
         assert_eq!(run(&odd.to_string()), odd);
@@ -1392,12 +1412,28 @@ require('readline').createInterface({ input: process.stdin }).on('line', (line) 
         (seen, blocks)
     }
 
-    fn asked_for(seen: &[Event], tool: &str) -> bool {
-        seen.iter().any(|e| matches!(e, Event::Permission { tool_name, .. } if tool_name == tool))
+    /// The names of the MCP tools a turn used, after checking that each use was asked about.
+    fn mcp_uses(seen: &[Event], mode: &str) -> Vec<String> {
+        let asked: Vec<&String> = seen
+            .iter()
+            .filter_map(|e| match e {
+                Event::Permission { tool_use_id, .. } => Some(tool_use_id),
+                _ => None,
+            })
+            .collect();
+        seen.iter()
+            .filter_map(|e| match e {
+                Event::ToolUse { id, name, .. } if name.starts_with("mcp__") || name.contains("McpResource") => {
+                    assert!(asked.contains(&id), "{mode}: {name} was used without a prompt: {seen:?}");
+                    Some(name.clone())
+                }
+                _ => None,
+            })
+            .collect()
     }
 
     /// New-session turns in `folder` until the model tries `tool`, three at most. Its prompt is
-    /// answered with `allow`. A use of the tool without a prompt fails at once.
+    /// answered with `allow`. Any MCP tool use without a prompt of its own fails at once.
     async fn turn_that_asks(
         profile: &Profile,
         folder: (&Path, &str),
@@ -1409,11 +1445,9 @@ require('readline').createInterface({ input: process.stdin }).on('line', (line) 
         for _ in 0..3 {
             let (seen, blocks) =
                 new_session_turn(profile, Some(folder), if allow { tool } else { "" }, prompt).await;
-            if asked_for(&seen, tool) {
+            if mcp_uses(&seen, mode).iter().any(|name| name == tool) {
                 return (seen, blocks);
             }
-            let used = seen.iter().any(|e| matches!(e, Event::ToolUse { name, .. } if name == tool));
-            assert!(!used, "{mode}: {tool} was used without a prompt: {seen:?}");
         }
         panic!("{mode}: the model did not try {tool} in three turns");
     }
@@ -1509,9 +1543,12 @@ require('readline').createInterface({ input: process.stdin }).on('line', (line) 
         }
 
         // A text-only chat starts no server at all.
+        let starts = || log().matches("ENV key=").count();
+        let before = starts();
         let (seen, _) =
             new_session_turn(&profile, None, "", "Call the tool mcp__echo__echo with the text fig.").await;
         assert!(seen.contains(&Event::McpServers { servers: vec![] }), "{seen:?}");
+        assert_eq!(starts(), before, "{}", log());
         assert!(!log().contains("fig"), "{}", log());
 
         // The built-in resource tools ask too. An allowed read reaches the server, so the
