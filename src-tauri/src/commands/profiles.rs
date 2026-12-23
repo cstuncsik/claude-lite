@@ -193,12 +193,13 @@ fn validate_mcp_config(text: &str) -> Result<()> {
 /// The profile's MCP config as the user saved it. Not validated, so a file broken by hand can
 /// be opened and fixed.
 fn read_mcp_config(config_dir: &Path) -> Result<String> {
-    match std::fs::read_to_string(config_dir.join(engine::MCP_FILE)) {
+    match std::fs::read(config_dir.join(engine::MCP_FILE)) {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
             Ok("{\n  \"mcpServers\": {}\n}".to_string())
         }
-        text => {
-            let text = text?;
+        bytes => {
+            // Bytes that are not UTF-8 open as U+FFFD: a turn refuses the file until a Save.
+            let text = String::from_utf8_lossy(&bytes?).into_owned();
             // Another editor's byte order mark: a turn refuses it, so the editor drops it.
             Ok(text.strip_prefix('\u{feff}').unwrap_or(&text).to_string())
         }
@@ -208,9 +209,11 @@ fn read_mcp_config(config_dir: &Path) -> Result<String> {
 fn write_mcp_config(config_dir: &Path, text: &str) -> Result<()> {
     validate_mcp_config(text)?;
     std::fs::create_dir_all(config_dir)?;
+    let _lock = engine::MCP_LOCK.lock().unwrap();
     engine::write_private(&config_dir.join(engine::MCP_FILE), text)?;
-    // The next folder turn rebuilds it. Until then it would keep what was just removed here.
-    let _ = std::fs::remove_file(config_dir.join(engine::MCP_RUN_FILE));
+    // The run file is rebuilt, not removed: a turn that is starting has already given its path
+    // to the CLI. Left as it was, it would keep what was just removed here.
+    engine::mcp_config_arg(config_dir)?;
     Ok(())
 }
 
@@ -400,18 +403,36 @@ mod tests {
         std::fs::remove_dir_all(dir).ok();
     }
 
-    // What a turn runs from is rebuilt from the new config: the old one, with any token or
-    // server just removed in the editor, does not stay on disk.
+    // What a turn runs from is rebuilt from the new config, not removed: a turn that is starting
+    // has already given the file's path to the CLI. The old config, with any token or server
+    // just removed in the editor, does not stay on disk.
+    #[cfg(unix)]
     #[test]
-    fn a_save_removes_the_run_file_built_from_the_old_config() {
+    fn a_save_rebuilds_the_run_file_from_the_new_config() {
+        use std::os::unix::fs::PermissionsExt;
         let dir = temp_dir();
         std::fs::create_dir_all(&dir).unwrap();
         let run_file = dir.join("claude-lite-mcp.run.json");
-        std::fs::write(&run_file, r#"{"mcpServers":{"old":{"command":"node"}}}"#).unwrap();
+        let old = format!(r#"{{"mcpServers":{{"old":{{"command":"node","env":{{"K":"{SECRET}"}}}}}}}}"#);
+        std::fs::write(&run_file, old).unwrap();
 
-        write_mcp_config(&dir, r#"{"mcpServers":{}}"#).unwrap();
+        write_mcp_config(&dir, r#"{"mcpServers":{"echo":{"command":"node","args":["s.js"]}}}"#).unwrap();
 
-        assert!(!run_file.exists());
+        let text = std::fs::read_to_string(&run_file).unwrap();
+        assert!(!text.contains(SECRET));
+        let run: Value = serde_json::from_str(&text).unwrap();
+        let cd = r#"cd "$1" && shift && exec "$@""#;
+        let cwd = dir.join("mcp-cwd");
+        assert_eq!(
+            run,
+            json!({ "mcpServers": { "echo": {
+                "command": "/bin/sh",
+                "args": ["-c", cd, "sh", cwd.to_string_lossy(), "node", "s.js"],
+            } } })
+        );
+        assert!(cwd.is_dir());
+        assert_eq!(std::fs::metadata(&run_file).unwrap().permissions().mode() & 0o777, 0o600);
+        assert!(!dir.join("claude-lite-mcp.run.json.tmp").exists());
         std::fs::remove_dir_all(dir).ok();
     }
 
@@ -423,6 +444,19 @@ mod tests {
         std::fs::write(dir.join("claude-lite-mcp.json"), format!("\u{feff}{text}")).unwrap();
 
         assert_eq!(read_mcp_config(&dir).unwrap(), text);
+        std::fs::remove_dir_all(dir).ok();
+    }
+
+    // A turn refuses such a file, so the editor has to open it: a Save writes it back as UTF-8.
+    #[test]
+    fn a_config_that_is_not_utf8_opens_with_the_bad_bytes_replaced() {
+        let dir = temp_dir();
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("claude-lite-mcp.json"), b"{\"mcpServers\":{}}\xff").unwrap();
+
+        let text = read_mcp_config(&dir).unwrap();
+
+        assert_eq!(text, "{\"mcpServers\":{}}\u{fffd}");
         std::fs::remove_dir_all(dir).ok();
     }
 

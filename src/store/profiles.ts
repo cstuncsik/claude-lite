@@ -18,10 +18,10 @@ interface ProfilesState {
   login: () => Promise<void>;
   setApiKey: (apiKey: string) => Promise<void>;
   refreshStatus: () => Promise<void>;
-  clearError: () => void;
   // The current profile's MCP config text. Null when it could not be read or the profile changed.
   loadMcpConfig: () => Promise<string | null>;
-  // True when the text was saved and its profile is still the one on screen.
+  // True when the text was saved and its profile is still the one on screen. A refused save
+  // throws: the editor shows why, and the store's error stays what it was.
   saveMcpConfig: (config: string) => Promise<boolean>;
 }
 
@@ -105,8 +105,6 @@ export const useProfilesStore = create<ProfilesState>((set, get) => {
       if (get().currentId === currentId) set({ status });
     },
 
-    clearError: () => set({ error: null }),
-
     loadMcpConfig: async () => {
       const { currentId } = get();
       if (!currentId) return null;
@@ -120,14 +118,15 @@ export const useProfilesStore = create<ProfilesState>((set, get) => {
     saveMcpConfig: async (config) => {
       const { currentId } = get();
       if (!currentId) return false;
-      let saved = false;
-      await run(async () => {
+      set({ isBusy: true });
+      try {
         await api.saveMcpConfig(currentId, config);
         // The warnings under the chats describe the old config.
         useChatsStore.setState({ mcpServers: {} });
-        saved = true;
-      });
-      return saved && get().currentId === currentId;
+      } finally {
+        set({ isBusy: false });
+      }
+      return get().currentId === currentId;
     },
   };
 });

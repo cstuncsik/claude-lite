@@ -79,11 +79,13 @@ export const useChatsStore = create<ChatsState>((set, get) => ({
   selectChat: async (chat) => {
     set({ currentChat: chat, isLoading: true, error: null, messages: [] });
     if (chat) {
+      // An answer that arrives after the user opened another chat is not for the screen.
+      const here = () => get().currentChat?.id === chat.id;
       try {
         const messages = await api.listMessages(chat.id);
-        set({ messages, isLoading: false });
+        if (here()) set({ messages, isLoading: false });
       } catch (error) {
-        set({ error: String(error), isLoading: false });
+        if (here()) set({ error: String(error), isLoading: false });
       }
     } else {
       set({ isLoading: false });

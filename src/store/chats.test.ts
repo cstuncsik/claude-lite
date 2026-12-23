@@ -292,4 +292,33 @@ describe('useChatsStore', () => {
     expect(s.isSending).toBe(false);
     expect(s.permissions).toEqual([]);
   });
+
+  it('selectChat drops an answer that arrives after another chat was opened', async () => {
+    const message = (chat_id: string): Message => ({ id: `m-${chat_id}`, chat_id, role: 'user', content: chat_id, created_at: '' });
+    let arrive: (messages: Message[]) => void = () => {};
+    vi.mocked(api.listMessages)
+      .mockReturnValueOnce(new Promise((resolve) => (arrive = resolve)))
+      .mockResolvedValueOnce([message('c2')]);
+
+    const first = useChatsStore.getState().selectChat(makeChat({ id: 'c1' }));
+    await useChatsStore.getState().selectChat(makeChat({ id: 'c2' }));
+    arrive([message('c1')]);
+    await first;
+
+    expect(useChatsStore.getState().messages).toEqual([message('c2')]);
+  });
+
+  it('selectChat drops an error that arrives after another chat was opened', async () => {
+    let fail: (error: Error) => void = () => {};
+    vi.mocked(api.listMessages)
+      .mockReturnValueOnce(new Promise((_, reject) => (fail = reject)))
+      .mockResolvedValueOnce([]);
+
+    const first = useChatsStore.getState().selectChat(makeChat({ id: 'c1' }));
+    await useChatsStore.getState().selectChat(makeChat({ id: 'c2' }));
+    fail(new Error('boom'));
+    await first;
+
+    expect(useChatsStore.getState().error).toBeNull();
+  });
 });

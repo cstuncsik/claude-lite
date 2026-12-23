@@ -148,11 +148,16 @@ describe('useProfilesStore', () => {
       expect(useChatsStore.getState().mcpServers).toEqual({});
     });
 
-    it('reports a refused save and keeps the server warnings', async () => {
+    // The editor shows the refusal. The store's error belongs to whatever failed before.
+    it('hands a refused save to the caller and leaves the error and the server warnings alone', async () => {
       vi.mocked(api.saveMcpConfig).mockRejectedValue('Server "echo": unknown type');
+      useProfilesStore.setState({ error: 'Login timed out' });
 
-      expect(await useProfilesStore.getState().saveMcpConfig(text)).toBe(false);
-      expect(useProfilesStore.getState().error).toBe('Server "echo": unknown type');
+      await expect(useProfilesStore.getState().saveMcpConfig(text)).rejects.toBe('Server "echo": unknown type');
+
+      const s = useProfilesStore.getState();
+      expect(s.error).toBe('Login timed out');
+      expect(s.isBusy).toBe(false);
       expect(useChatsStore.getState().mcpServers).toEqual(warnings);
     });
 

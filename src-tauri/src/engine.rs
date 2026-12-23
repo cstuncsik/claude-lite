@@ -38,7 +38,7 @@ pub const EFFORTS: [&str; 5] = ["low", "medium", "high", "xhigh", "max"];
 pub const MCP_FILE: &str = "claude-lite-mcp.json";
 
 /// What the CLI is given instead: the same servers, each stdio one made to start in `MCP_CWD`.
-pub const MCP_RUN_FILE: &str = "claude-lite-mcp.run.json";
+const MCP_RUN_FILE: &str = "claude-lite-mcp.run.json";
 
 /// Where the profile's stdio MCP servers start, in its `config_dir`.
 const MCP_CWD: &str = "mcp-cwd";
@@ -393,6 +393,41 @@ fn mcp_run_config(text: &str, dir: &Path) -> Option<String> {
     Some(json!({ "mcpServers": servers }).to_string())
 }
 
+/// Held by a turn and by a Save while they read the config and write the run file. Without it
+/// a turn that read the config before a Save could write its run file after it, and put back
+/// a server or token the Save removed.
+pub static MCP_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+/// Rebuilds the run file from the profile's config and returns the file the CLI is given.
+/// None when the profile has no config. Call it holding `MCP_LOCK`.
+pub fn mcp_config_arg(config_dir: &Path) -> Result<Option<PathBuf>> {
+    let file = config_dir.join(MCP_FILE);
+    let run_file = config_dir.join(MCP_RUN_FILE);
+    match std::fs::read_to_string(&file) {
+        // No servers. A run file left by an earlier config still holds its `env` values.
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            let _ = std::fs::remove_file(&run_file);
+            Ok(None)
+        }
+        Err(e) => Err(AppError {
+            message: format!("Could not read the MCP config: {e}"),
+        }),
+        // ponytail: unix only. Elsewhere servers still start in the project folder.
+        Ok(_) if !cfg!(unix) => Ok(Some(file)),
+        Ok(text) => {
+            let cwd = config_dir.join(MCP_CWD);
+            // The CLI's parser takes some text serde_json refuses (a BOM, `1e999`) and
+            // would start those servers in the project folder, so it never gets it.
+            let run = mcp_run_config(&text, &cwd).ok_or_else(|| AppError {
+                message: "MCP config is not valid JSON. Fix it under MCP servers.".to_string(),
+            })?;
+            std::fs::create_dir_all(&cwd)?;
+            write_private(&run_file, &run)?;
+            Ok(Some(run_file))
+        }
+    }
+}
+
 /// The CLI call for one turn, before any pipe is attached.
 fn turn_command(
     profile: &Profile,
@@ -433,33 +468,9 @@ fn turn_command(
                 .args(["--permission-prompt-tool", "stdio"])
                 .args(["--disallowedTools", "AskUserQuestion"])
                 .args(["--settings", MCP_ASK]);
-            let file = profile.config_dir.join(MCP_FILE);
-            let run_file = profile.config_dir.join(MCP_RUN_FILE);
-            match std::fs::read_to_string(&file) {
-                // No servers. A run file left by an earlier config still holds its `env` values.
-                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-                    let _ = std::fs::remove_file(&run_file);
-                }
-                Err(e) => {
-                    return Err(AppError {
-                        message: format!("Could not read the MCP config: {e}"),
-                    })
-                }
-                // ponytail: unix only. Elsewhere servers still start in the project folder.
-                Ok(_) if !cfg!(unix) => {
-                    cmd.arg("--mcp-config").arg(file);
-                }
-                Ok(text) => {
-                    let cwd = profile.config_dir.join(MCP_CWD);
-                    // The CLI's parser takes some text serde_json refuses (a BOM, `1e999`) and
-                    // would start those servers in the project folder, so it never gets it.
-                    let run = mcp_run_config(&text, &cwd).ok_or_else(|| AppError {
-                        message: "MCP config is not valid JSON. Fix it under MCP servers.".to_string(),
-                    })?;
-                    std::fs::create_dir_all(&cwd)?;
-                    write_private(&run_file, &run)?;
-                    cmd.arg("--mcp-config").arg(run_file);
-                }
+            let _lock = MCP_LOCK.lock().unwrap();
+            if let Some(file) = mcp_config_arg(&profile.config_dir)? {
+                cmd.arg("--mcp-config").arg(file);
             }
         }
         // No MCP servers without the permission channel: the model would be offered tools it

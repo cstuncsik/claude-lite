@@ -10,7 +10,7 @@ const smallButton =
 export default function ProfileSwitcher() {
   const {
     profiles, currentId, status, isBusy, error,
-    init, select, create, remove, login, setApiKey, clearError, loadMcpConfig, saveMcpConfig,
+    init, select, create, remove, login, setApiKey, loadMcpConfig, saveMcpConfig,
   } = useProfilesStore();
   const [showNew, setShowNew] = useState(false);
   const [name, setName] = useState('');
@@ -20,8 +20,8 @@ export default function ProfileSwitcher() {
   // The MCP editor's text. Null while the editor is closed.
   const [mcpText, setMcpText] = useState<string | null>(null);
   const [mcpSaved, setMcpSaved] = useState(false);
-  // True while the store's error is the one a refused MCP save left.
-  const mcpRefused = useRef(false);
+  // Why the last MCP save was refused. Kept here, not in the store's error: it goes with the editor.
+  const [mcpError, setMcpError] = useState<string | null>(null);
   const mcpToggleRef = useRef<HTMLButtonElement>(null);
 
   useEffect(() => {
@@ -34,7 +34,7 @@ export default function ProfileSwitcher() {
     // Text loaded for one profile must never be saved into another.
     setMcpText(null);
     setMcpSaved(false);
-    mcpRefused.current = false;
+    setMcpError(null);
   }, [currentId]);
 
   const current = profiles.find((p) => p.id === currentId);
@@ -58,24 +58,25 @@ export default function ProfileSwitcher() {
   };
 
   const saveMcp = async (text: string) => {
-    const saved = await saveMcpConfig(text);
-    setMcpSaved(saved);
-    mcpRefused.current = !saved;
+    setMcpError(null);
+    try {
+      setMcpSaved(await saveMcpConfig(text));
+    } catch (error) {
+      setMcpSaved(false);
+      setMcpError(String(error));
+    }
   };
 
   const closeMcp = () => {
     setMcpText(null);
     setMcpSaved(false);
-    // The message of a refused save goes with the editor. Any other error stays.
-    if (mcpRefused.current) clearError();
-    mcpRefused.current = false;
+    setMcpError(null);
     mcpToggleRef.current?.focus();
   };
 
   const toggleMcp = async () => {
     if (mcpText !== null) return closeMcp();
     setMcpSaved(false);
-    mcpRefused.current = false;
     const text = await loadMcpConfig();
     if (text !== null) setMcpText(text);
   };
@@ -231,6 +232,11 @@ export default function ProfileSwitcher() {
                 </button>
                 <span role="status">{mcpSaved ? 'Saved' : null}</span>
               </div>
+              {mcpError && (
+                <p role="alert" className="text-red-300 break-words">
+                  {mcpError}
+                </p>
+              )}
             </>
           )}
 
