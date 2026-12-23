@@ -8,6 +8,7 @@ use sqlx::SqlitePool;
 use tauri::{AppHandle, Manager, Runtime, WebviewUrl, WebviewWindowBuilder};
 use tauri_plugin_dialog::{DialogExt, MessageDialogKind};
 
+// Also in capabilities/default.json ("profile-*"): a window outside it may not listen to events.
 const PREFIX: &str = "profile-";
 
 pub fn label(profile_id: &str) -> String {
@@ -115,6 +116,8 @@ pub async fn open_for_args(app: &AppHandle, args: &[String]) -> Result<()> {
     let state = app.try_state::<AppState>().ok_or_else(|| AppError {
         message: "claude-lite is still starting, try again".to_string(),
     })?;
+    // Not while a delete runs: its profile is still found until the delete's last step.
+    let _deleting = state.deleting.lock().await;
     let profile = launch_profile(&state.db, args).await?;
     open(app, &state.db, &profile).await
 }
@@ -129,7 +132,7 @@ mod tests {
 
     // The mock runtime has no titles, so the window carrying it is only seen in the running app.
     #[test]
-    fn a_window_is_titled_with_its_profile_name() {
+    fn the_title_is_the_profile_name_then_the_app_name() {
         assert_eq!(title("Work"), "Work - claude-lite");
     }
 
@@ -187,9 +190,11 @@ mod tests {
         let unknown = args(&["app", "--profile", "Nope"]);
         assert_eq!(launch_profile(&pool, &unknown).await.unwrap_err().message, r#"No profile named "Nope""#);
         for name in ["work", ""] {
-            assert!(launch_profile(&pool, &args(&["app", "--profile", name])).await.is_err(), "{name:?}");
+            let message = launch_profile(&pool, &args(&["app", "--profile", name])).await.unwrap_err().message;
+            assert_eq!(message, format!("No profile named \"{name}\""));
         }
-        assert!(launch_profile(&pool, &args(&["app", "--profile"])).await.is_err());
+        let message = launch_profile(&pool, &args(&["app", "--profile"])).await.unwrap_err().message;
+        assert_eq!(message, "--profile needs a profile name");
 
         pool.close().await;
         std::fs::remove_file(path).ok();
@@ -213,6 +218,22 @@ mod tests {
             assert_eq!(profile_of(window.label()).unwrap(), profile.id);
         }
         assert_eq!(app.webview_windows().len(), 2);
+
+        pool.close().await;
+        std::fs::remove_file(path).ok();
+    }
+
+    #[tokio::test]
+    async fn opening_or_focusing_a_window_makes_its_profile_the_one_a_plain_launch_opens() {
+        let (pool, path, default, work) = default_and_work().await;
+        let app = tauri::test::mock_app();
+        let plain = args(&["app"]);
+
+        // Work opens, Default opens, Work is focused.
+        for profile in [&work, &default, &work] {
+            open(app.handle(), &pool, profile).await.unwrap();
+            assert_eq!(launch_profile(&pool, &plain).await.unwrap().id, profile.id);
+        }
 
         pool.close().await;
         std::fs::remove_file(path).ok();

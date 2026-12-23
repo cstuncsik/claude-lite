@@ -44,7 +44,8 @@ pub async fn create_profile(
         });
     }
     let profile = db::create_profile(&state.db, name, &auth_kind).await?;
-    // Every window lists the profiles.
+    // Every window lists the profiles. Before the key is stored: the profile exists from here
+    // on, also when the key is refused.
     let _ = app.emit("profiles_changed", ());
     if let Some(api_key) = api_key.filter(|_| auth_kind == "api_key") {
         store_api_key(&profile.id, &api_key)?;
@@ -59,6 +60,8 @@ pub async fn open_profile(
     state: State<'_, AppState>,
     profile_id: String,
 ) -> Result<()> {
+    // Not while a delete runs: its profile is still found until the delete's last step.
+    let _deleting = state.deleting.lock().await;
     let profile = db::get_profile(&state.db, &profile_id).await?;
     windows::open(&app, &state.db, &profile).await
 }
@@ -85,7 +88,7 @@ async fn deletable(pool: &sqlx::SqlitePool, profile_id: &str) -> Result<(Profile
     }
 }
 
-/// Removes the profile with its chats, its stored key or login, and its CLI config dir.
+/// Closes the profile's window, then removes the profile. Refuses the only profile.
 #[tauri::command]
 pub async fn delete_profile(
     app: AppHandle,
@@ -97,17 +100,14 @@ pub async fn delete_profile(
     let (profile, takeover) = deletable(&state.db, &profile_id).await?;
     // First, so the window's turns end before its config dir goes.
     windows::close(&app, &state.db, &profile_id, &takeover).await?;
-    let removed = remove_profile(&state, &profile).await;
-    match &removed {
-        Ok(()) => {
-            let _ = app.emit("profiles_changed", ());
-        }
-        // The window that asked is gone, so nothing else would show this.
-        Err(e) => windows::report(&app, &e.message, false),
-    }
-    removed
+    // Only a profile's own window offers the delete, and it is gone by now: nothing else would
+    // show a failure.
+    remove_profile(&state, &profile).await.inspect_err(|e| windows::report(&app, &e.message, false))?;
+    let _ = app.emit("profiles_changed", ());
+    Ok(())
 }
 
+/// Removes the profile with its chats, its stored key or login, and its CLI config dir.
 async fn remove_profile(state: &AppState, profile: &Profile) -> Result<()> {
     let profile_id = &profile.id;
     let config_dir = state.config_dir(profile_id);
