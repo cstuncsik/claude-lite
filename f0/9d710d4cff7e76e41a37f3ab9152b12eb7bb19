@@ -1,0 +1,30 @@
+src/lib/tauri.ts
+  s_65f4917ba37bd6::t_330da5a7234c4e 70-71
+src/store/chats.ts
+  s_65f4917ba37bd6::t_330da5a7234c4e 167
+src/lib/tauri.test.ts
+  s_65f4917ba37bd6::t_8ecaeb53ef42ad 9,77-83
+  s_65f4917ba37bd6::t_08c245cda6dcba 84-85
+src/store/chats.test.ts
+  s_65f4917ba37bd6::t_8ecaeb53ef42ad 262
+src-tauri/src/commands/chat.rs
+  s_65f4917ba37bd6::t_330da5a7234c4e 99-105,150,282,291,393
+  s_65f4917ba37bd6::t_8ecaeb53ef42ad 97-98,106-107,362-392
+  s_65f4917ba37bd6::t_51b55a65405655 394
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "f09d710d4cff7e76e41a37f3ab9152b12eb7bb19",
+  "prompts": {},
+  "sessions": {
+    "s_65f4917ba37bd6": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "10ba74b2-8430-4b2d-925b-fda3aaf9d118",
+        "model": "claude-fable-5-2"
+      },
+      "human_author": "Csaba Tuncsik <csaba.tuncsik@gmail.com>"
+    }
+  }
+}
