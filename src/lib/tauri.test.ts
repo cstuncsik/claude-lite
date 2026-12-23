@@ -6,7 +6,7 @@ import type { StreamChunk } from './types';
 vi.mock('@tauri-apps/api/core', () => ({ invoke: vi.fn() }));
 vi.mock('@tauri-apps/api/event', () => ({ listen: vi.fn() }));
 
-import { listChats, createChat, sendMessage, onStreamChunk, getMcpConfig, saveMcpConfig } from './tauri';
+import { listChats, createChat, sendMessage, onStreamChunk, getMcpConfig, saveMcpConfig, openProfile } from './tauri';
 
 const invokeMock = vi.mocked(invoke);
 const listenMock = vi.mocked(listen);
@@ -67,6 +67,11 @@ describe('tauri IPC wrappers', () => {
   it('saveMcpConfig() sends the text for the profile', () => {
     saveMcpConfig('p', '{"mcpServers":{}}');
     expect(invokeMock).toHaveBeenCalledWith('save_mcp_config', { profileId: 'p', config: '{"mcpServers":{}}' });
+  });
+
+  it('openProfile() asks for that profile\'s window', () => {
+    openProfile('p');
+    expect(invokeMock).toHaveBeenCalledWith('open_profile', { profileId: 'p' });
   });
 
   it('onStreamChunk delivers the event payload to the callback', () => {

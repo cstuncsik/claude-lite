@@ -1,11 +1,13 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import type { Profile } from '../lib/types';
 
 vi.mock('../lib/tauri', () => ({
   listProfiles: vi.fn(),
   activeProfile: vi.fn(),
+  openProfile: vi.fn(),
+  createProfile: vi.fn(),
   profileStatus: vi.fn(),
   getMcpConfig: vi.fn(),
   saveMcpConfig: vi.fn(),
@@ -19,6 +21,7 @@ import ProfileSwitcher from './ProfileSwitcher';
 const initialState = useProfilesStore.getState();
 const home: Profile = { id: 'home', name: 'Home', auth_kind: 'api_key', created_at: '' };
 const work: Profile = { id: 'work', name: 'Work', auth_kind: 'api_key', created_at: '' };
+const side: Profile = { id: 'side', name: 'Side', auth_kind: 'subscription', created_at: '' };
 const stored = '{\n  "mcpServers": {}\n}';
 const edited = '{"mcpServers":{"echo":{"command":"node"}}}';
 
@@ -43,6 +46,83 @@ beforeEach(() => {
   vi.mocked(api.profileStatus).mockResolvedValue({ loggedIn: true });
   vi.mocked(api.getMcpConfig).mockResolvedValue(stored);
   vi.mocked(api.saveMcpConfig).mockResolvedValue(undefined);
+});
+
+describe('ProfileSwitcher windows', () => {
+  const others = () => screen.findByRole('combobox', { name: 'Other profile' });
+  const openWindow = () => userEvent.click(screen.getByRole('button', { name: 'Open window' }));
+
+  beforeEach(() => {
+    vi.mocked(api.listProfiles).mockResolvedValue([home, work, side]);
+  });
+
+  it('this window\'s profile is shown by name and is not an option of the dropdown', async () => {
+    render(<ProfileSwitcher />);
+
+    const options = within(await others()).getAllByRole('option');
+    expect(options.map((option) => option.textContent)).toEqual(['Work', 'Side']);
+    expect(screen.getByTitle('Home')).toHaveTextContent('Home');
+  });
+
+  it('picking another profile opens nothing until Open window is pressed', async () => {
+    render(<ProfileSwitcher />);
+
+    await userEvent.selectOptions(await others(), 'side');
+
+    expect(api.openProfile).not.toHaveBeenCalled();
+    expect(screen.getByTitle('Home')).toBeInTheDocument();
+  });
+
+  it('Open window opens the picked profile', async () => {
+    render(<ProfileSwitcher />);
+
+    await userEvent.selectOptions(await others(), 'side');
+    await openWindow();
+
+    expect(api.openProfile).toHaveBeenCalledTimes(1);
+    expect(api.openProfile).toHaveBeenCalledWith('side');
+  });
+
+  it('Open window opens the first other profile when the picked one is gone', async () => {
+    render(<ProfileSwitcher />);
+    await userEvent.selectOptions(await others(), 'side');
+
+    act(() => useProfilesStore.setState({ profiles: [home, work] }));
+    await openWindow();
+
+    expect(api.openProfile).toHaveBeenCalledWith('work');
+  });
+
+  it('with one profile there is no dropdown and no Open window button', async () => {
+    vi.mocked(api.listProfiles).mockResolvedValue([home]);
+    render(<ProfileSwitcher />);
+
+    expect(await screen.findByTitle('Home')).toBeInTheDocument();
+    expect(screen.queryByRole('combobox', { name: 'Other profile' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Open window' })).not.toBeInTheDocument();
+  });
+
+  it('the delete confirmation names this window\'s profile', async () => {
+    render(<ProfileSwitcher />);
+
+    await userEvent.click(await screen.findByRole('button', { name: 'Delete profile' }));
+
+    expect(screen.getByText('Delete "Home" and its chats?')).toBeInTheDocument();
+  });
+
+  it('the form closes when the profile was created but its window did not open', async () => {
+    vi.mocked(api.createProfile).mockResolvedValue({ ...side, id: 'new', name: 'New' });
+    vi.mocked(api.openProfile).mockRejectedValue('Window error');
+    render(<ProfileSwitcher />);
+    await others();
+
+    await userEvent.click(screen.getByRole('button', { name: 'New profile' }));
+    await userEvent.type(screen.getByRole('textbox', { name: 'Profile name' }), 'New');
+    await userEvent.click(screen.getByRole('button', { name: 'Create profile' }));
+
+    expect(await screen.findByRole('alert')).toHaveTextContent('Window error');
+    expect(screen.queryByRole('textbox', { name: 'Profile name' })).not.toBeInTheDocument();
+  });
 });
 
 describe('ProfileSwitcher MCP servers', () => {

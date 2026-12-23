@@ -3,8 +3,9 @@ use crate::db::models::{Chat, Message, ProjectSettings};
 use crate::engine::{self, build_content, MessageContent, Session, Tools};
 use crate::error::{AppError, Result};
 use crate::state::AppState;
+use crate::windows;
 use std::path::PathBuf;
-use tauri::{AppHandle, Emitter, State};
+use tauri::{AppHandle, Emitter, State, WebviewWindow};
 use tokio::sync::mpsc;
 
 #[derive(Clone, serde::Serialize)]
@@ -16,19 +17,23 @@ struct StreamChunk<'a> {
 
 #[tauri::command]
 pub async fn list_chats(
+    window: WebviewWindow,
     state: State<'_, AppState>,
     project_id: Option<String>,
 ) -> Result<Vec<Chat>> {
-    let chats = db::list_chats(&state.db, &state.active(), project_id).await?;
+    let profile_id = windows::profile_of(window.label())?;
+    let chats = db::list_chats(&state.db, &profile_id, project_id).await?;
     Ok(chats)
 }
 
 #[tauri::command]
 pub async fn create_chat(
+    window: WebviewWindow,
     state: State<'_, AppState>,
     project_id: Option<String>,
 ) -> Result<Chat> {
-    let chat = db::create_chat(&state.db, &state.active(), project_id).await?;
+    let profile_id = windows::profile_of(window.label())?;
+    let chat = db::create_chat(&state.db, &profile_id, project_id).await?;
     Ok(chat)
 }
 
@@ -233,6 +238,7 @@ pub async fn set_chat_permission_mode(
 
 #[tauri::command]
 pub async fn generate_title(
+    window: WebviewWindow,
     state: State<'_, AppState>,
     user_message: String,
     assistant_response: String,
@@ -242,7 +248,7 @@ pub async fn generate_title(
         user_message,
         assistant_response.chars().take(500).collect::<String>() // Limit assistant response length
     );
-    let profile = state.engine_profile(&state.active()).await?;
+    let profile = state.engine_profile(&windows::profile_of(window.label())?).await?;
     let title = engine::run(
         &profile,
         &Session::Ephemeral,

@@ -3,9 +3,10 @@ use crate::db::models::Profile;
 use crate::engine;
 use crate::error::{AppError, Result};
 use crate::state::{api_key_entry, AppState};
+use crate::windows;
 use serde_json::{json, Value};
 use std::path::Path;
-use tauri::State;
+use tauri::{AppHandle, State, WebviewWindow};
 
 fn store_api_key(profile_id: &str, api_key: &str) -> Result<()> {
     let api_key = api_key.trim();
@@ -22,9 +23,10 @@ pub async fn list_profiles(state: State<'_, AppState>) -> Result<Vec<Profile>> {
     Ok(db::list_profiles(&state.db).await?)
 }
 
+/// The profile of the window that asks.
 #[tauri::command]
-pub fn active_profile(state: State<'_, AppState>) -> String {
-    state.active()
+pub fn active_profile(window: WebviewWindow) -> Result<String> {
+    windows::profile_of(window.label())
 }
 
 #[tauri::command]
@@ -47,11 +49,15 @@ pub async fn create_profile(
     Ok(profile)
 }
 
+/// Opens the profile's window, or focuses the one it already has.
 #[tauri::command]
-pub async fn select_profile(state: State<'_, AppState>, profile_id: String) -> Result<()> {
-    db::touch_profile(&state.db, &profile_id).await?;
-    *state.active.lock().unwrap() = profile_id;
-    Ok(())
+pub async fn open_profile(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    profile_id: String,
+) -> Result<()> {
+    let profile = db::get_profile(&state.db, &profile_id).await?;
+    windows::open(&app, &state.db, &profile).await
 }
 
 #[tauri::command]
@@ -66,12 +72,16 @@ pub async fn set_profile_api_key(
 
 /// Removes the profile with its chats, its stored key or login, and its CLI config dir.
 #[tauri::command]
-pub async fn delete_profile(state: State<'_, AppState>, profile_id: String) -> Result<()> {
+pub async fn delete_profile(
+    window: WebviewWindow,
+    state: State<'_, AppState>,
+    profile_id: String,
+) -> Result<()> {
     // Looking the id up first also keeps a made-up id out of the path removed below.
     let profile = db::get_profile(&state.db, &profile_id).await?;
-    if state.active() == profile_id {
+    if windows::profile_of(window.label())? == profile_id {
         return Err(AppError {
-            message: "Switch to another profile before deleting this one".to_string(),
+            message: "Delete this profile from another profile's window".to_string(),
         });
     }
 

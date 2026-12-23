@@ -1,7 +1,6 @@
 import { create } from 'zustand';
 import type { AuthKind, AuthStatus, Profile } from '../lib/types';
 import * as api from '../lib/tauri';
-import { useProjectsStore } from './projects';
 import { useChatsStore } from './chats';
 
 interface ProfilesState {
@@ -12,8 +11,10 @@ interface ProfilesState {
   error: string | null;
 
   init: () => Promise<void>;
-  select: (profileId: string) => Promise<void>;
-  create: (name: string, authKind: AuthKind, apiKey?: string) => Promise<void>;
+  // Opens or focuses that profile's window. This window keeps its own profile.
+  open: (profileId: string) => Promise<void>;
+  // True when the profile was created, also when its window then failed to open.
+  create: (name: string, authKind: AuthKind, apiKey?: string) => Promise<boolean>;
   remove: (profileId: string) => Promise<void>;
   login: () => Promise<void>;
   setApiKey: (apiKey: string) => Promise<void>;
@@ -52,33 +53,31 @@ export const useProfilesStore = create<ProfilesState>((set, get) => {
         await get().refreshStatus();
       }),
 
-    select: (profileId) =>
-      run(async () => {
-        await api.selectProfile(profileId);
-        set({ currentId: profileId, status: null });
-        // Projects and chats belong to a profile, so everything on screen is stale now.
-        useProjectsStore.getState().selectProject(null);
-        await useChatsStore.getState().selectChat(null);
-        await Promise.all([
-          useProjectsStore.getState().loadProjects(),
-          useChatsStore.getState().loadChats(),
-          get().refreshStatus(),
-        ]);
-      }),
+    open: async (profileId) => {
+      try {
+        await api.openProfile(profileId);
+      } catch (error) {
+        set({ error: String(error) });
+      }
+    },
 
-    create: (name, authKind, apiKey) =>
-      run(async () => {
+    create: async (name, authKind, apiKey) => {
+      let id = '';
+      await run(async () => {
         const profile = await api.createProfile(name, authKind, apiKey);
         set((state) => ({ profiles: [...state.profiles, profile] }));
-        await get().select(profile.id);
-      }),
+        id = profile.id;
+      });
+      if (!id) return false;
+      // After run, so a window that does not open is not a failed create.
+      await get().open(id);
+      return true;
+    },
 
     remove: (profileId) =>
       run(async () => {
         const other = get().profiles.find((p) => p.id !== profileId);
         if (!other) throw new Error('Cannot delete the only profile');
-        // The backend refuses to delete the profile that is on screen.
-        if (get().currentId === profileId) await get().select(other.id);
         await api.deleteProfile(profileId);
         set((state) => ({ profiles: state.profiles.filter((p) => p.id !== profileId) }));
       }),

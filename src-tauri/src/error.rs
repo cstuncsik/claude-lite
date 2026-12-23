@@ -52,4 +52,12 @@ impl From<serde_json::Error> for AppError {
     }
 }
 
+impl From<tauri::Error> for AppError {
+    fn from(err: tauri::Error) -> Self {
+        Self {
+            message: format!("Window error: {}", err),
+        }
+    }
+}
+
 pub type Result<T> = std::result::Result<T, AppError>;

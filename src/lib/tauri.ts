@@ -7,7 +7,8 @@ export const listProfiles = () => invoke<Profile[]>('list_profiles');
 export const activeProfile = () => invoke<string>('active_profile');
 export const createProfile = (name: string, authKind: AuthKind, apiKey?: string) =>
   invoke<Profile>('create_profile', { name, authKind, apiKey: apiKey || null });
-export const selectProfile = (profileId: string) => invoke('select_profile', { profileId });
+// Opens the profile's window, or focuses the one it already has.
+export const openProfile = (profileId: string) => invoke('open_profile', { profileId });
 export const setProfileApiKey = (profileId: string, apiKey: string) =>
   invoke('set_profile_api_key', { profileId, apiKey });
 export const deleteProfile = (profileId: string) => invoke('delete_profile', { profileId });

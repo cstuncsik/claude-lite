@@ -4,7 +4,7 @@ import type { Profile } from '../lib/types';
 vi.mock('../lib/tauri', () => ({
   listProfiles: vi.fn(),
   activeProfile: vi.fn(),
-  selectProfile: vi.fn(),
+  openProfile: vi.fn(),
   createProfile: vi.fn(),
   deleteProfile: vi.fn(),
   profileStatus: vi.fn(),
@@ -51,34 +51,69 @@ describe('useProfilesStore', () => {
     expect(s.status).toEqual({ loggedIn: true });
   });
 
-  it('select switches the backend, drops the open project and chat, and reloads the lists', async () => {
+  it('open asks for that profile\'s window and keeps what is on screen', async () => {
+    const project = { id: 'p', name: 'P', settings_json: '{}', created_at: '', updated_at: '' };
+    const chat = { id: 'c', title: 'C', permission_mode: 'manual' as const, created_at: '', updated_at: '' };
     useProfilesStore.setState({ profiles: [home, work], currentId: 'home' });
-    useProjectsStore.setState({
-      currentProject: { id: 'p', name: 'P', settings_json: '{}', created_at: '', updated_at: '' },
+    useProjectsStore.setState({ currentProject: project });
+    useChatsStore.setState({ currentChat: chat });
+    let busyDuringOpen = true;
+    vi.mocked(api.openProfile).mockImplementation(async () => {
+      busyDuringOpen = useProfilesStore.getState().isBusy;
     });
-    useChatsStore.setState({ currentChat: { id: 'c', title: 'C', permission_mode: 'manual', created_at: '', updated_at: '' } });
 
-    await useProfilesStore.getState().select('work');
+    await useProfilesStore.getState().open('work');
 
-    expect(api.selectProfile).toHaveBeenCalledWith('work');
-    expect(useProfilesStore.getState().currentId).toBe('work');
-    expect(useProjectsStore.getState().currentProject).toBeNull();
-    expect(useChatsStore.getState().currentChat).toBeNull();
-    expect(api.listProjects).toHaveBeenCalled();
-    expect(api.listChats).toHaveBeenCalled();
+    expect(api.openProfile).toHaveBeenCalledWith('work');
+    expect(busyDuringOpen).toBe(false);
+    expect(useProfilesStore.getState().currentId).toBe('home');
+    expect(useProjectsStore.getState().currentProject).toEqual(project);
+    expect(useChatsStore.getState().currentChat).toEqual(chat);
+    expect(api.listProjects).not.toHaveBeenCalled();
+    expect(api.listChats).not.toHaveBeenCalled();
   });
 
-  it('remove switches away from the current profile before deleting it', async () => {
+  it('create opens the new profile\'s window', async () => {
+    useProfilesStore.setState({ profiles: [home], currentId: 'home' });
+    vi.mocked(api.createProfile).mockResolvedValue(work);
+
+    expect(await useProfilesStore.getState().create('Work', 'api_key')).toBe(true);
+
+    expect(api.openProfile).toHaveBeenCalledWith('work');
+    expect(useProfilesStore.getState().currentId).toBe('home');
+  });
+
+  it('a create that cannot open the window still resolves true and lists the profile', async () => {
+    useProfilesStore.setState({ profiles: [home], currentId: 'home' });
+    vi.mocked(api.createProfile).mockResolvedValue(work);
+    vi.mocked(api.openProfile).mockRejectedValue('Window error');
+
+    expect(await useProfilesStore.getState().create('Work', 'api_key')).toBe(true);
+
+    const s = useProfilesStore.getState();
+    expect(s.profiles).toEqual([home, work]);
+    expect(s.error).toBe('Window error');
+    expect(s.isBusy).toBe(false);
+  });
+
+  it('a create the backend refuses resolves false and opens nothing', async () => {
+    useProfilesStore.setState({ profiles: [home], currentId: 'home' });
+    vi.mocked(api.createProfile).mockRejectedValue('Database error');
+
+    expect(await useProfilesStore.getState().create('Home', 'subscription')).toBe(false);
+
+    expect(api.openProfile).not.toHaveBeenCalled();
+    expect(useProfilesStore.getState().error).toBe('Database error');
+  });
+
+  it('remove deletes without switching first', async () => {
     useProfilesStore.setState({ profiles: [home, work], currentId: 'work' });
 
     await useProfilesStore.getState().remove('work');
 
-    expect(api.selectProfile).toHaveBeenCalledWith('home');
-    expect(vi.mocked(api.selectProfile).mock.invocationCallOrder[0]).toBeLessThan(
-      vi.mocked(api.deleteProfile).mock.invocationCallOrder[0],
-    );
+    expect(api.deleteProfile).toHaveBeenCalledWith('work');
+    expect(api.openProfile).not.toHaveBeenCalled();
     expect(useProfilesStore.getState().profiles).toEqual([home]);
-    expect(useProfilesStore.getState().currentId).toBe('home');
   });
 
   it('remove refuses to delete the only profile', async () => {
