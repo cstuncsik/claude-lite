@@ -67,5 +67,5 @@ export const onStreamChunk = (callback: (chunk: StreamChunk) => void) => {
 };
 
 // AI Title Generation
-export const generateTitle = (userMessage: string, assistantResponse: string) =>
-  invoke<string>('generate_title', { userMessage, assistantResponse });
+export const generateTitle = (chatId: string, userMessage: string, assistantResponse: string) =>
+  invoke<string>('generate_title', { chatId, userMessage, assistantResponse });

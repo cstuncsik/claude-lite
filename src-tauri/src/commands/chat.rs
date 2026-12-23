@@ -94,6 +94,17 @@ fn stored_blocks(blocks: &[engine::Block]) -> Result<Option<String>> {
     Ok(engine::has_more_than_text(blocks).then(|| serde_json::to_string(blocks)).transpose()?)
 }
 
+/// What the engine runs a chat as: the chat's own profile, and only from that profile's window.
+async fn chat_profile(state: &AppState, window_label: &str, chat_id: &str) -> Result<engine::Profile> {
+    let profile_id = db::chat_profile_id(&state.db, chat_id).await?;
+    if windows::profile_of(window_label)? != profile_id {
+        return Err(AppError {
+            message: "This chat belongs to another profile".to_string(),
+        });
+    }
+    state.engine_profile(&profile_id).await
+}
+
 /// Runs a turn until it is done or its window is closed, whichever comes first. A turn that is
 /// dropped takes its CLI process with it.
 async fn until_closed<T>(closed: &Notify, turn: impl Future<Output = Result<T>>) -> Result<T> {
@@ -136,10 +147,7 @@ pub async fn send_message(
 ) -> Result<Message> {
     check_effort(effort.as_deref())?;
 
-    // A chat runs as the profile that owns it, whichever profile is on screen.
-    let profile = state
-        .engine_profile(&db::chat_profile_id(&state.db, &chat_id).await?)
-        .await?;
+    let profile = chat_profile(&state, window.label(), &chat_id).await?;
 
     // A chat with a folder gets tools, and works in that folder.
     let chat = db::get_chat(&state.db, &chat_id).await?;
@@ -271,6 +279,7 @@ pub async fn set_chat_permission_mode(
 pub async fn generate_title(
     window: WebviewWindow,
     state: State<'_, AppState>,
+    chat_id: String,
     user_message: String,
     assistant_response: String,
 ) -> Result<String> {
@@ -279,7 +288,7 @@ pub async fn generate_title(
         user_message,
         assistant_response.chars().take(500).collect::<String>() // Limit assistant response length
     );
-    let profile = state.engine_profile(&windows::profile_of(window.label())?).await?;
+    let profile = chat_profile(&state, window.label(), &chat_id).await?;
     let content = MessageContent::Text(prompt);
     let turn = engine::run(&profile, &Session::Ephemeral, "haiku", None, None, &content, None, |_| {});
     let title = until_closed(&closed(&window), turn).await?;
@@ -348,6 +357,39 @@ mod tests {
         assert_eq!(until_closed(&closed, async { Ok(7) }).await.unwrap(), 7);
         let failed: Result<()> = Err(AppError { message: "Not logged in".to_string() });
         assert_eq!(until_closed(&closed, async { failed }).await.unwrap_err().message, "Not logged in");
+    }
+
+    #[tokio::test]
+    async fn a_chat_runs_only_as_its_own_profile_in_its_own_window() {
+        let temp = std::env::temp_dir().join(format!("claude-lite-test-{}", uuid::Uuid::new_v4()));
+        let pool = db::init_db(temp.join("claude.db")).await.unwrap();
+        // Subscription profiles: nothing here reads the keychain.
+        let home = db::list_profiles(&pool).await.unwrap().remove(0).id;
+        let work = db::create_profile(&pool, "Work", "subscription").await.unwrap().id;
+        let chat_h = db::create_chat(&pool, &home, None).await.unwrap().id;
+        let chat_w = db::create_chat(&pool, &work, None).await.unwrap().id;
+        let state = AppState {
+            db: pool,
+            profiles_dir: temp.join("profiles"),
+            answers: Default::default(),
+            deleting: Default::default(),
+        };
+        let (home_window, work_window) = (windows::label(&home), windows::label(&work));
+
+        let profile = chat_profile(&state, &home_window, &chat_h).await.ok().unwrap();
+        assert_eq!(profile.config_dir, temp.join("profiles").join(&home));
+        assert!(profile.api_key.is_none());
+
+        // `engine::Profile` has no Debug, on purpose: it can hold an API key.
+        for (window, chat) in [(&work_window, &chat_h), (&home_window, &chat_w)] {
+            let message = chat_profile(&state, window, chat).await.err().unwrap().message;
+            assert_eq!(message, "This chat belongs to another profile");
+        }
+        assert!(chat_profile(&state, "main", &chat_h).await.is_err());
+        assert!(chat_profile(&state, &home_window, "nope").await.is_err());
+
+        state.db.close().await;
+        std::fs::remove_dir_all(temp).ok();
     }
 
     #[test]

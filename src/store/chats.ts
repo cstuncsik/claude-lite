@@ -164,7 +164,7 @@ export const useChatsStore = create<ChatsState>((set, get) => ({
       // Auto-generate title after first exchange (user + assistant message)
       if (here && get().messages.length === 2 && chat.title === 'New Chat') {
         try {
-          const title = await api.generateTitle(content, reply.content);
+          const title = await api.generateTitle(chat.id, content, reply.content);
           await api.updateChatTitle(chat.id, title);
           set((state) => ({
             currentChat: state.currentChat?.id === chat.id ? { ...state.currentChat, title } : state.currentChat,
