@@ -66,6 +66,7 @@ export const useProjectsStore = create<ProjectsState>((set) => ({
   },
 
   pickFolder: async (projectId) => {
+    set({ error: null });
     try {
       const project = await api.pickProjectFolder(projectId);
       if (!project) return; // cancelled

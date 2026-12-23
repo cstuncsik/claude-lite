@@ -50,7 +50,7 @@ const ChatItem = memo(({ chat, isActive, onSelect, onDelete }: {
 ChatItem.displayName = 'ChatItem';
 
 export default function Sidebar() {
-  const { projects, currentProject, loadProjects, selectProject, createProject, deleteProject, pickFolder } = useProjectsStore();
+  const { projects, currentProject, error: projectsError, loadProjects, selectProject, createProject, deleteProject, pickFolder } = useProjectsStore();
   const { chats, currentChat, loadChats, selectChat, createChat, deleteChat } = useChatsStore();
   const [newProjectName, setNewProjectName] = useState('');
   const [showNewProject, setShowNewProject] = useState(false);
@@ -213,6 +213,11 @@ export default function Sidebar() {
               )}
             </div>
           ))}
+          {projectsError && (
+            <p role="alert" className="px-3 text-xs text-red-300 break-words">
+              {projectsError}
+            </p>
+          )}
         </div>
 
         {/* Chats List */}

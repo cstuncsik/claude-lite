@@ -3,7 +3,7 @@ use crate::engine;
 use crate::error::{AppError, Result};
 use sqlx::SqlitePool;
 use std::collections::HashMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use tokio::sync::mpsc;
 
@@ -26,6 +26,11 @@ pub fn api_key_entry(profile_id: &str) -> Result<keyring::Entry> {
 impl AppState {
     pub fn active(&self) -> String {
         self.active.lock().unwrap().clone()
+    }
+
+    /// The app data dir: the database and every profile's config dir.
+    pub fn data_dir(&self) -> &Path {
+        self.profiles_dir.parent().expect("profiles_dir is <app data dir>/profiles")
     }
 
     pub fn config_dir(&self, profile_id: &str) -> PathBuf {

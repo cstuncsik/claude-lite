@@ -110,7 +110,12 @@ pub async fn send_message(
     let chat = db::get_chat(&state.db, &chat_id).await?;
     let (answer, answers) = mpsc::unbounded_channel();
     let mut tools = match chat.cwd.map(PathBuf::from) {
-        Some(cwd) if cwd.is_dir() => Some(Tools { cwd, permission_mode: chat.permission_mode, answers }),
+        Some(cwd) if cwd.is_dir() => {
+            // Also stops a chat made before folders were checked, and a folder that has become
+            // a link to the app's data since.
+            super::projects::check_folder(&cwd, state.data_dir())?;
+            Some(Tools { cwd, permission_mode: chat.permission_mode, answers })
+        }
         Some(cwd) => {
             return Err(AppError {
                 message: format!("This chat's project folder is missing: {}", cwd.display()),
