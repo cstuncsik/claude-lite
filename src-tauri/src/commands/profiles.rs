@@ -193,12 +193,13 @@ fn validate_mcp_config(text: &str) -> Result<()> {
 /// The profile's MCP config as the user saved it. Not validated, so a file broken by hand can
 /// be opened and fixed.
 fn read_mcp_config(config_dir: &Path) -> Result<String> {
-    match std::fs::read_to_string(config_dir.join(engine::MCP_FILE)) {
+    match std::fs::read(config_dir.join(engine::MCP_FILE)) {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
             Ok("{\n  \"mcpServers\": {}\n}".to_string())
         }
-        text => {
-            let text = text?;
+        bytes => {
+            // Bytes that are not UTF-8 open as U+FFFD: a turn refuses the file until a Save.
+            let text = String::from_utf8_lossy(&bytes?).into_owned();
             // Another editor's byte order mark: a turn refuses it, so the editor drops it.
             Ok(text.strip_prefix('\u{feff}').unwrap_or(&text).to_string())
         }
@@ -423,6 +424,19 @@ mod tests {
         std::fs::write(dir.join("claude-lite-mcp.json"), format!("\u{feff}{text}")).unwrap();
 
         assert_eq!(read_mcp_config(&dir).unwrap(), text);
+        std::fs::remove_dir_all(dir).ok();
+    }
+
+    // A turn refuses such a file, so the editor has to open it: a Save writes it back as UTF-8.
+    #[test]
+    fn a_config_that_is_not_utf8_opens_with_the_bad_bytes_replaced() {
+        let dir = temp_dir();
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("claude-lite-mcp.json"), b"{\"mcpServers\":{}}\xff").unwrap();
+
+        let text = read_mcp_config(&dir).unwrap();
+
+        assert_eq!(text, "{\"mcpServers\":{}}\u{fffd}");
         std::fs::remove_dir_all(dir).ok();
     }
 
