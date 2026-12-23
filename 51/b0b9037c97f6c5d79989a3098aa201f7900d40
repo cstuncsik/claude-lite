@@ -1,0 +1,22 @@
+README.md
+  s_65f4917ba37bd6::t_f1eafbedea68b6 45-48,56-63,69
+TROUBLESHOOTING.md
+  s_65f4917ba37bd6::t_f1eafbedea68b6 58-60,124,142-148
+  s_65f4917ba37bd6::t_a030356862bbcb 149
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "51b0b9037c97f6c5d79989a3098aa201f7900d40",
+  "prompts": {},
+  "sessions": {
+    "s_65f4917ba37bd6": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "10ba74b2-8430-4b2d-925b-fda3aaf9d118",
+        "model": "claude-fable-5-2"
+      },
+      "human_author": "Csaba Tuncsik <csaba.tuncsik@gmail.com>"
+    }
+  }
+}
