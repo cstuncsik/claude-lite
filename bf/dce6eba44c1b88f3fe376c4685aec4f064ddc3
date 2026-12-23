@@ -1,0 +1,36 @@
+src/components/ProfileSwitcher.tsx
+  s_65f4917ba37bd6::t_9152dad01f4f84 250
+src/store/chats.ts
+  s_65f4917ba37bd6::t_9152dad01f4f84 21,81-87
+src/lib/tauri.ts
+  s_65f4917ba37bd6::t_9152dad01f4f84 65
+README.md
+  s_65f4917ba37bd6::t_2edcc9774b0264 48-49
+src/store/profiles.test.ts
+  s_65f4917ba37bd6::t_04810ba91782ba 122-145,168
+src/store/profiles.ts
+  s_65f4917ba37bd6::t_9152dad01f4f84 67,76,78-81,83
+src/App.tsx
+  s_65f4917ba37bd6::t_9152dad01f4f84 13-17,19
+src/components/ProfileSwitcher.test.tsx
+  s_65f4917ba37bd6::t_04810ba91782ba 11,114-123
+  s_65f4917ba37bd6::t_d4ccd11557a9e9 124-125
+src/App.test.tsx
+  s_65f4917ba37bd6::t_04810ba91782ba 1-27
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "bfdce6eba44c1b88f3fe376c4685aec4f064ddc3",
+  "prompts": {},
+  "sessions": {
+    "s_65f4917ba37bd6": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "10ba74b2-8430-4b2d-925b-fda3aaf9d118",
+        "model": "claude-fable-5-2"
+      },
+      "human_author": "Csaba Tuncsik <csaba.tuncsik@gmail.com>"
+    }
+  }
+}
