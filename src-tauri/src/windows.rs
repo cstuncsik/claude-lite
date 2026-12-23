@@ -242,7 +242,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_launch_waits_for_a_running_delete_and_needs_a_started_app() {
+    async fn a_launch_waits_for_the_delete_lock_and_needs_a_started_app() {
         let (pool, path, default, _) = default_and_work().await;
         let app = tauri::test::mock_app();
         let message = open_for_args(app.handle(), &args(&["app"])).await.unwrap_err().message;

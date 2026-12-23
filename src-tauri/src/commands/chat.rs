@@ -116,7 +116,7 @@ pub(super) const WINDOW_CHECK: std::time::Duration = std::time::Duration::from_m
 
 /// Runs a turn until it is done or its window is gone, whichever comes first. A turn that is
 /// dropped takes its CLI process with it.
-// ponytail: asks every 100 ms instead of listening for the window's Destroyed event: the runtime
+// ponytail: asks every `WINDOW_CHECK` instead of listening for the window's Destroyed event: the runtime
 // drops, without a word, a listener added while the window is closing. A window closed and
 // opened again within that time keeps its turn.
 async fn until_closed<T>(is_open: impl Fn() -> bool, turn: impl Future<Output = Result<T>>) -> Result<T> {
