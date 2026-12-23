@@ -217,38 +217,4 @@ describe('ProfileSwitcher MCP servers', () => {
     expect(screen.getByRole('button', { name: 'Close' })).toBeEnabled();
     expect(screen.getByText('Saved')).toBeInTheDocument();
   });
-
-  it('closes when the profile changes', async () => {
-    await openEditor();
-    expect(editor()).toBeInTheDocument();
-
-    act(() => useProfilesStore.setState({ currentId: 'work' }));
-
-    expect(editor()).not.toBeInTheDocument();
-  });
-
-  it('does not show servers that arrive after the profile changed', async () => {
-    let arrive = (_text: string) => {};
-    vi.mocked(api.getMcpConfig).mockReturnValue(new Promise((resolve) => (arrive = resolve)));
-    await openEditor();
-
-    await act(async () => {
-      useProfilesStore.setState({ currentId: 'work' });
-      arrive(stored);
-    });
-
-    expect(editor()).not.toBeInTheDocument();
-    expect(api.saveMcpConfig).not.toHaveBeenCalled();
-
-    // Opened again, the editor belongs to the new profile.
-    vi.mocked(api.getMcpConfig).mockResolvedValue(stored);
-    const toggle = screen.getByRole('button', { name: 'MCP servers' });
-    await waitFor(() => expect(toggle).toBeEnabled());
-    await userEvent.click(toggle);
-    fireEvent.change(await screen.findByRole('textbox', { name: 'MCP servers JSON' }), { target: { value: edited } });
-    await save();
-
-    expect(api.getMcpConfig).toHaveBeenLastCalledWith('work');
-    expect(api.saveMcpConfig).toHaveBeenCalledWith('work', edited);
-  });
 });

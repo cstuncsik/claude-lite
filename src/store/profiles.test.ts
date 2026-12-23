@@ -195,15 +195,6 @@ describe('useProfilesStore', () => {
       expect(useProfilesStore.getState().error).toBe('IO error');
     });
 
-    it('drops text that arrives after the profile changed', async () => {
-      vi.mocked(api.getMcpConfig).mockImplementation(async () => {
-        useProfilesStore.setState({ currentId: 'work' });
-        return text;
-      });
-
-      expect(await useProfilesStore.getState().loadMcpConfig()).toBeNull();
-    });
-
     it('saves the text for the current profile', async () => {
       vi.mocked(api.saveMcpConfig).mockResolvedValue(undefined);
 
@@ -230,14 +221,6 @@ describe('useProfilesStore', () => {
       expect(s.error).toBe('Login timed out');
       expect(s.isBusy).toBe(false);
       expect(useChatsStore.getState().mcpServers).toEqual(warnings);
-    });
-
-    it('does not report a save as done once the profile changed', async () => {
-      vi.mocked(api.saveMcpConfig).mockImplementation(async () => {
-        useProfilesStore.setState({ currentId: 'work' });
-      });
-
-      expect(await useProfilesStore.getState().saveMcpConfig(text)).toBe(false);
     });
   });
 });

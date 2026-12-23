@@ -29,15 +29,6 @@ export default function ProfileSwitcher() {
     init();
   }, []);
 
-  useEffect(() => {
-    setConfirmDelete(false);
-    setApiKeyInput('');
-    // Text loaded for one profile must never be saved into another.
-    setMcpText(null);
-    setMcpSaved(false);
-    setMcpError(null);
-  }, [currentId]);
-
   const current = profiles.find((p) => p.id === currentId);
   const others = profiles.filter((p) => p.id !== currentId);
   // Falls back to the first one, so a pick deleted from another window cannot go stale.

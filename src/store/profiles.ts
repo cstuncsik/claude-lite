@@ -21,10 +21,10 @@ interface ProfilesState {
   login: () => Promise<void>;
   setApiKey: (apiKey: string) => Promise<void>;
   refreshStatus: () => Promise<void>;
-  // The current profile's MCP config text. Null when it could not be read or the profile changed.
+  // The current profile's MCP config text. Null when it could not be read.
   loadMcpConfig: () => Promise<string | null>;
-  // True when the text was saved and its profile is still the one on screen. A refused save
-  // throws: the editor shows why, and the store's error stays what it was.
+  // True when the text was saved. A refused save throws: the editor shows why, and the store's
+  // error stays what it was.
   saveMcpConfig: (config: string) => Promise<boolean>;
 }
 
@@ -104,9 +104,7 @@ export const useProfilesStore = create<ProfilesState>((set, get) => {
     refreshStatus: async () => {
       const { currentId } = get();
       if (!currentId) return;
-      const status = await api.profileStatus(currentId);
-      // Ignore the answer if the user switched profile while it was on its way.
-      if (get().currentId === currentId) set({ status });
+      set({ status: await api.profileStatus(currentId) });
     },
 
     loadMcpConfig: async () => {
@@ -116,7 +114,7 @@ export const useProfilesStore = create<ProfilesState>((set, get) => {
       await run(async () => {
         text = await api.getMcpConfig(currentId);
       });
-      return get().currentId === currentId ? text : null;
+      return text;
     },
 
     saveMcpConfig: async (config) => {
@@ -130,7 +128,7 @@ export const useProfilesStore = create<ProfilesState>((set, get) => {
       } finally {
         set({ isBusy: false });
       }
-      return get().currentId === currentId;
+      return true;
     },
   };
 });
