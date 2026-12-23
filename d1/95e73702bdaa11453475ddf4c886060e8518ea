@@ -1,0 +1,32 @@
+src-tauri/src/commands/profiles.rs
+  s_65f4917ba37bd6::t_f6dc08bff4ce91 9,34,47-48,101-104,106
+src/App.tsx
+  s_65f4917ba37bd6::t_f6dc08bff4ce91 4,6,21-22
+  s_65f4917ba37bd6::t_3605d79d6055c1 23-28
+src/store/profiles.ts
+  s_65f4917ba37bd6::t_f6dc08bff4ce91 14-15,58-65,77
+src/store/profiles.test.ts
+  s_65f4917ba37bd6::t_f6dc08bff4ce91 94-96
+  s_65f4917ba37bd6::t_739c6ece220384 86-93,97-122
+src/lib/tauri.test.ts
+  s_65f4917ba37bd6::t_739c6ece220384 12,89-94
+  s_65f4917ba37bd6::t_f576e3a245c89d 95-96
+src/lib/tauri.ts
+  s_65f4917ba37bd6::t_f6dc08bff4ce91 71-73
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "d195e73702bdaa11453475ddf4c886060e8518ea",
+  "prompts": {},
+  "sessions": {
+    "s_65f4917ba37bd6": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "10ba74b2-8430-4b2d-925b-fda3aaf9d118",
+        "model": "claude-fable-5-2"
+      },
+      "human_author": "Csaba Tuncsik <csaba.tuncsik@gmail.com>"
+    }
+  }
+}
