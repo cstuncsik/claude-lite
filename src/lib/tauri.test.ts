@@ -9,7 +9,7 @@ vi.mock('@tauri-apps/api/webviewWindow', () => ({
   getCurrentWebviewWindow: () => ({ label: 'profile-home' }),
 }));
 
-import { listChats, createChat, sendMessage, onStreamChunk, getMcpConfig, saveMcpConfig, openProfile, generateTitle } from './tauri';
+import { listChats, createChat, sendMessage, onStreamChunk, getMcpConfig, saveMcpConfig, openProfile, generateTitle, onProfilesChanged } from './tauri';
 
 const invokeMock = vi.mocked(invoke);
 const listenMock = vi.mocked(listen);
@@ -84,6 +84,14 @@ describe('tauri IPC wrappers', () => {
       userMessage: 'hello',
       assistantResponse: 'hey',
     });
+  });
+
+  it('onProfilesChanged listens in every window', () => {
+    const cb = vi.fn();
+    onProfilesChanged(cb);
+
+    // No target: the event is for all windows.
+    expect(listenMock).toHaveBeenCalledWith('profiles_changed', cb);
   });
 
   it('onStreamChunk listens only for chunks sent to this window', async () => {

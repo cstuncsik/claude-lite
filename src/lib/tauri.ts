@@ -68,6 +68,9 @@ export const onStreamChunk = async (callback: (chunk: StreamChunk) => void) => {
   }, { target: getCurrentWebviewWindow().label });
 };
 
+// A profile was created or deleted, in any window.
+export const onProfilesChanged = (callback: () => void) => listen('profiles_changed', callback);
+
 // AI Title Generation
 export const generateTitle = (chatId: string, userMessage: string, assistantResponse: string) =>
   invoke<string>('generate_title', { chatId, userMessage, assistantResponse });

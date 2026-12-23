@@ -1,8 +1,9 @@
 import { useEffect } from 'react';
 import Sidebar from './components/Sidebar';
 import ChatView from './components/ChatView';
-import { onStreamChunk } from './lib/tauri';
+import { onProfilesChanged, onStreamChunk } from './lib/tauri';
 import { useChatsStore } from './store/chats';
+import { useProfilesStore } from './store/profiles';
 import './App.css';
 
 function App() {
@@ -11,6 +12,14 @@ function App() {
   useEffect(() => {
     // Listen for streaming chunks
     const unlisten = onStreamChunk(handleStreamChunk);
+
+    return () => {
+      unlisten.then((fn: () => void) => fn());
+    };
+  }, []);
+
+  useEffect(() => {
+    const unlisten = onProfilesChanged(useProfilesStore.getState().loadProfiles);
 
     return () => {
       unlisten.then((fn: () => void) => fn());

@@ -6,7 +6,7 @@ use crate::state::{api_key_entry, AppState};
 use crate::windows;
 use serde_json::{json, Value};
 use std::path::Path;
-use tauri::{AppHandle, State, WebviewWindow};
+use tauri::{AppHandle, Emitter, State, WebviewWindow};
 
 fn store_api_key(profile_id: &str, api_key: &str) -> Result<()> {
     let api_key = api_key.trim();
@@ -31,6 +31,7 @@ pub fn active_profile(window: WebviewWindow) -> Result<String> {
 
 #[tauri::command]
 pub async fn create_profile(
+    app: AppHandle,
     state: State<'_, AppState>,
     name: String,
     auth_kind: String,
@@ -43,6 +44,8 @@ pub async fn create_profile(
         });
     }
     let profile = db::create_profile(&state.db, name, &auth_kind).await?;
+    // Every window lists the profiles.
+    let _ = app.emit("profiles_changed", ());
     if let Some(api_key) = api_key.filter(|_| auth_kind == "api_key") {
         store_api_key(&profile.id, &api_key)?;
     }
@@ -95,9 +98,12 @@ pub async fn delete_profile(
     // First, so the window's turns end before its config dir goes.
     windows::close(&app, &state.db, &profile_id, &takeover).await?;
     let removed = remove_profile(&state, &profile).await;
-    if let Err(e) = &removed {
+    match &removed {
+        Ok(()) => {
+            let _ = app.emit("profiles_changed", ());
+        }
         // The window that asked is gone, so nothing else would show this.
-        windows::report(&app, &e.message, false);
+        Err(e) => windows::report(&app, &e.message, false),
     }
     removed
 }

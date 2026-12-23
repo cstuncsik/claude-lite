@@ -11,6 +11,8 @@ interface ProfilesState {
   error: string | null;
 
   init: () => Promise<void>;
+  // Reloads the list after any window created or deleted a profile.
+  loadProfiles: () => Promise<void>;
   // Opens or focuses that profile's window. This window keeps its own profile.
   open: (profileId: string) => Promise<void>;
   // True when the profile was created, also when its window then failed to open.
@@ -53,6 +55,14 @@ export const useProfilesStore = create<ProfilesState>((set, get) => {
         await get().refreshStatus();
       }),
 
+    loadProfiles: async () => {
+      try {
+        set({ profiles: await api.listProfiles() });
+      } catch (error) {
+        set({ error: String(error) });
+      }
+    },
+
     open: async (profileId) => {
       try {
         await api.openProfile(profileId);
@@ -64,9 +74,7 @@ export const useProfilesStore = create<ProfilesState>((set, get) => {
     create: async (name, authKind, apiKey) => {
       let id = '';
       await run(async () => {
-        const profile = await api.createProfile(name, authKind, apiKey);
-        set((state) => ({ profiles: [...state.profiles, profile] }));
-        id = profile.id;
+        id = (await api.createProfile(name, authKind, apiKey)).id;
       });
       if (!id) return false;
       // After run, so a window that does not open is not a failed create.
@@ -77,7 +85,6 @@ export const useProfilesStore = create<ProfilesState>((set, get) => {
     remove: (profileId) =>
       run(async () => {
         await api.deleteProfile(profileId);
-        set((state) => ({ profiles: state.profiles.filter((p) => p.id !== profileId) }));
       }),
 
     login: () =>

@@ -83,7 +83,43 @@ describe('useProfilesStore', () => {
     expect(useProfilesStore.getState().currentId).toBe('home');
   });
 
-  it('a create that cannot open the window still resolves true and lists the profile', async () => {
+  // Every window, this one too, reloads the list when the backend says it changed.
+  it('create and remove leave the list to the reload', async () => {
+    useProfilesStore.setState({ profiles: [home], currentId: 'home' });
+    vi.mocked(api.createProfile).mockResolvedValue(work);
+
+    await useProfilesStore.getState().create('Work', 'api_key');
+    expect(useProfilesStore.getState().profiles).toEqual([home]);
+
+    useProfilesStore.setState({ profiles: [home, work] });
+    await useProfilesStore.getState().remove('work');
+    expect(useProfilesStore.getState().profiles).toEqual([home, work]);
+  });
+
+  it('loadProfiles replaces the list and leaves isBusy and error alone', async () => {
+    useProfilesStore.setState({ profiles: [home], currentId: 'home', isBusy: true, error: 'x' });
+    vi.mocked(api.listProfiles).mockResolvedValue([home, work]);
+
+    await useProfilesStore.getState().loadProfiles();
+
+    const s = useProfilesStore.getState();
+    expect(s.profiles).toEqual([home, work]);
+    expect(s.isBusy).toBe(true);
+    expect(s.error).toBe('x');
+  });
+
+  it('loadProfiles keeps the list and shows the error when it fails', async () => {
+    useProfilesStore.setState({ profiles: [home], currentId: 'home' });
+    vi.mocked(api.listProfiles).mockRejectedValue('Database error');
+
+    await useProfilesStore.getState().loadProfiles();
+
+    const s = useProfilesStore.getState();
+    expect(s.profiles).toEqual([home]);
+    expect(s.error).toBe('Database error');
+  });
+
+  it('a create that cannot open the window still resolves true', async () => {
     useProfilesStore.setState({ profiles: [home], currentId: 'home' });
     vi.mocked(api.createProfile).mockResolvedValue(work);
     vi.mocked(api.openProfile).mockRejectedValue('Window error');
@@ -91,7 +127,6 @@ describe('useProfilesStore', () => {
     expect(await useProfilesStore.getState().create('Work', 'api_key')).toBe(true);
 
     const s = useProfilesStore.getState();
-    expect(s.profiles).toEqual([home, work]);
     expect(s.error).toBe('Window error');
     expect(s.isBusy).toBe(false);
   });
@@ -113,7 +148,6 @@ describe('useProfilesStore', () => {
 
     expect(api.deleteProfile).toHaveBeenCalledWith('work');
     expect(api.openProfile).not.toHaveBeenCalled();
-    expect(useProfilesStore.getState().profiles).toEqual([home]);
   });
 
   it('remove shows the backend\'s refusal', async () => {
