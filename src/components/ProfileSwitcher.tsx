@@ -200,30 +200,28 @@ export default function ProfileSwitcher() {
           </div>
           {mcpText !== null && (
             <>
-              {/* Capped: the profile block sits outside the sidebar's scrolling part. The buttons
-                  stay out of the cap, so they are in view however long the text is. */}
-              <div className="space-y-2 max-h-[30vh] overflow-y-auto">
-                <p>
-                  Each server is a command the CLI runs on this machine, started again for every message.
-                  Use full paths, also in arguments: an app opened from Finder has a short PATH, and
-                  servers start in an app folder, not in the chat's project folder. Servers load only
-                  in chats that have a project folder.
-                </p>
-                <textarea
-                  aria-label="MCP servers JSON"
-                  value={mcpText}
-                  onChange={(e) => {
-                    setMcpText(e.target.value);
-                    setMcpSaved(false);
-                  }}
-                  disabled={isBusy}
-                  spellCheck={false}
-                  autoCorrect="off"
-                  wrap="off"
-                  rows={4}
-                  className="w-full px-2 py-1.5 bg-slate-800 text-white rounded-lg border border-teal-600 focus:outline-none focus:ring-2 focus:ring-teal-400 font-mono text-xs resize-y"
-                />
-              </div>
+              {/* The profile block sits outside the sidebar's scrolling part, so only the helper
+                  text is capped: the editor and the buttons stay in view. */}
+              <p className="max-h-16 overflow-y-auto">
+                Each server is a command the CLI runs on this machine, started again for every message.
+                Use full paths, also in arguments: an app opened from Finder has a short PATH, and
+                servers start in an app folder, not in the chat's project folder. Servers load only
+                in chats that have a project folder.
+              </p>
+              <textarea
+                aria-label="MCP servers JSON"
+                value={mcpText}
+                onChange={(e) => {
+                  setMcpText(e.target.value);
+                  setMcpSaved(false);
+                }}
+                disabled={isBusy}
+                spellCheck={false}
+                autoCorrect="off"
+                wrap="off"
+                rows={4}
+                className="w-full px-2 py-1.5 bg-slate-800 text-white rounded-lg border border-teal-600 focus:outline-none focus:ring-2 focus:ring-teal-400 font-mono text-xs resize-y"
+              />
               <div className="flex items-center gap-2">
                 <button type="button" onClick={() => saveMcp(mcpText)} disabled={isBusy} className={smallButton}>
                   Save MCP servers

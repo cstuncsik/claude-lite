@@ -3,7 +3,7 @@ import { act, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import type { Chat } from '../lib/types';
 
-vi.mock('../lib/tauri', () => ({ sendMessage: vi.fn() }));
+vi.mock('../lib/tauri', () => ({ sendMessage: vi.fn(), setChatPermissionMode: vi.fn() }));
 
 import * as api from '../lib/tauri';
 import { useChatsStore } from '../store/chats';
@@ -106,6 +106,16 @@ describe('MessageInput', () => {
     act(() => useChatsStore.setState({ currentChat: { ...chat, title: 'Named' } }));
 
     expect(elsewhere).toHaveFocus();
+  });
+
+  it('returns to the message box after a permission mode is picked', async () => {
+    useChatsStore.setState({ currentChat: { ...chat, cwd: '/p' } });
+    render(<MessageInput />);
+
+    await userEvent.click(screen.getByRole('button', { name: 'Plan' }));
+
+    expect(api.setChatPermissionMode).toHaveBeenCalledWith('c1', 'plan');
+    expect(screen.getByPlaceholderText('Reply to Claude...')).toHaveFocus();
   });
 
   it('closes the effort menu when the model menu opens', async () => {

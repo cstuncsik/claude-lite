@@ -315,7 +315,11 @@ export default function MessageInput() {
                       title={mode.title}
                       aria-pressed={currentChat.permission_mode === mode.id}
                       disabled={isSending}
-                      onClick={() => setPermissionMode(mode.id)}
+                      onClick={() => {
+                        setPermissionMode(mode.id);
+                        // Back to the draft: the click took the focus.
+                        textareaRef.current?.focus();
+                      }}
                       className={`px-2 py-1 text-xs font-medium rounded-lg transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed ${
                         currentChat.permission_mode === mode.id
                           ? 'bg-teal-500/20 text-teal-300'
