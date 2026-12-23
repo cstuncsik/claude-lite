@@ -7,7 +7,7 @@ use crate::windows;
 use std::future::Future;
 use std::path::PathBuf;
 use std::sync::Arc;
-use tauri::{AppHandle, Emitter, Manager, State, WebviewWindow, WindowEvent};
+use tauri::{Emitter, Manager, Runtime, State, WebviewWindow, WindowEvent};
 use tokio::sync::{mpsc, Notify};
 
 #[derive(Clone, serde::Serialize)]
@@ -15,6 +15,12 @@ struct StreamChunk<'a> {
     chat_id: &'a str,
     #[serde(flatten)]
     event: &'a engine::Event,
+}
+
+/// Sends a turn's event to the chat's window only: text, tool inputs and permission prompts
+/// belong to one profile.
+fn emit_chunk<R: Runtime>(window: &WebviewWindow<R>, chat_id: &str, event: &engine::Event) {
+    let _ = window.emit_to(window.label(), "stream_chunk", StreamChunk { chat_id, event });
 }
 
 #[tauri::command]
@@ -134,7 +140,6 @@ fn closed(window: &WebviewWindow) -> Arc<Notify> {
 
 #[tauri::command]
 pub async fn send_message(
-    app: AppHandle,
     window: WebviewWindow,
     state: State<'_, AppState>,
     chat_id: String,
@@ -214,9 +219,7 @@ pub async fn send_message(
             settings.system_prompt.as_deref(),
             &content,
             tools.as_mut(),
-            |event| {
-                let _ = app.emit("stream_chunk", StreamChunk { chat_id: &chat_id, event });
-            },
+            |event| emit_chunk(&window, &chat_id, event),
         );
         let result = until_closed(&closed, turn).await;
         match result {
@@ -390,6 +393,27 @@ mod tests {
 
         state.db.close().await;
         std::fs::remove_dir_all(temp).ok();
+    }
+
+    #[test]
+    fn a_turn_s_events_reach_only_its_own_window() {
+        use tauri::{Listener, WebviewUrl, WebviewWindowBuilder};
+        let app = tauri::test::mock_app();
+        let heard = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let window = |label: &'static str| {
+            let window = WebviewWindowBuilder::new(app.handle(), label, WebviewUrl::default()).build().unwrap();
+            let heard = heard.clone();
+            window.listen("stream_chunk", move |event| {
+                heard.lock().unwrap().push((label, event.payload().to_string()));
+            });
+            window
+        };
+        let (home, _work) = (window("profile-home"), window("profile-work"));
+
+        emit_chunk(&home, "c1", &engine::Event::Text { delta: "hi".into() });
+
+        let chunk = r#"{"chat_id":"c1","kind":"text","delta":"hi"}"#.to_string();
+        assert_eq!(*heard.lock().unwrap(), [("profile-home", chunk)]);
     }
 
     #[test]

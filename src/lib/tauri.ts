@@ -1,5 +1,6 @@
 import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
+import { getCurrentWebviewWindow } from '@tauri-apps/api/webviewWindow';
 import type { AuthKind, AuthStatus, Chat, Effort, Message, MessageImage, MessageDocument, PermissionMode, Profile, Project, ProjectSettings, StreamChunk } from './types';
 
 // Profiles
@@ -60,10 +61,11 @@ export const sendMessage = (chatId: string, content: string, projectId?: string,
   });
 
 // Streaming
-export const onStreamChunk = (callback: (chunk: StreamChunk) => void) => {
+// Only chunks sent to this window: a listen() without a target also gets every other window's.
+export const onStreamChunk = async (callback: (chunk: StreamChunk) => void) => {
   return listen<StreamChunk>('stream_chunk', (event: { payload: StreamChunk }) => {
     callback(event.payload);
-  });
+  }, { target: getCurrentWebviewWindow().label });
 };
 
 // AI Title Generation

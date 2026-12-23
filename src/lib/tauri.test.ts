@@ -5,6 +5,9 @@ import type { StreamChunk } from './types';
 
 vi.mock('@tauri-apps/api/core', () => ({ invoke: vi.fn() }));
 vi.mock('@tauri-apps/api/event', () => ({ listen: vi.fn() }));
+vi.mock('@tauri-apps/api/webviewWindow', () => ({
+  getCurrentWebviewWindow: () => ({ label: 'profile-home' }),
+}));
 
 import { listChats, createChat, sendMessage, onStreamChunk, getMcpConfig, saveMcpConfig, openProfile, generateTitle } from './tauri';
 
@@ -83,11 +86,16 @@ describe('tauri IPC wrappers', () => {
     });
   });
 
-  it('onStreamChunk delivers the event payload to the callback', () => {
-    const cb = vi.fn();
-    onStreamChunk(cb);
+  it('onStreamChunk listens only for chunks sent to this window', async () => {
+    await onStreamChunk(vi.fn());
 
-    expect(listenMock).toHaveBeenCalledWith('stream_chunk', expect.any(Function));
+    expect(listenMock).toHaveBeenCalledWith('stream_chunk', expect.any(Function), { target: 'profile-home' });
+  });
+
+  it('onStreamChunk delivers the event payload to the callback', async () => {
+    const cb = vi.fn();
+    await onStreamChunk(cb);
+
     const handler = listenMock.mock.calls[0][1] as (e: { payload: StreamChunk }) => void;
     const chunk: StreamChunk = { chat_id: 'chat-1', kind: 'text', delta: 'hello' };
     handler({ payload: chunk });
