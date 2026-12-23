@@ -9,6 +9,7 @@ vi.mock('../lib/tauri', () => ({
   profileStatus: vi.fn(),
   getMcpConfig: vi.fn(),
   saveMcpConfig: vi.fn(),
+  setProfileApiKey: vi.fn(),
 }));
 
 import * as api from '../lib/tauri';
@@ -105,6 +106,22 @@ describe('ProfileSwitcher MCP servers', () => {
     await userEvent.click(screen.getByRole('button', { name: 'Close' }));
 
     expect(screen.getByRole('alert')).toHaveTextContent('Login failed');
+    expect(editor()).not.toBeInTheDocument();
+  });
+
+  it('keeps an error that came after a refused save when it is closed', async () => {
+    vi.mocked(api.saveMcpConfig).mockRejectedValue('Server "echo": unknown type');
+    vi.mocked(api.setProfileApiKey).mockRejectedValue('Keychain is locked');
+    await openEditor();
+    await save();
+    await screen.findByText('Server "echo": unknown type');
+    await userEvent.type(screen.getByLabelText('Replace API key'), 'not-a-key');
+    await userEvent.click(screen.getByRole('button', { name: 'Save' }));
+    await screen.findByText('Keychain is locked');
+
+    await userEvent.click(screen.getByRole('button', { name: 'Close' }));
+
+    expect(screen.getByRole('alert')).toHaveTextContent('Keychain is locked');
     expect(editor()).not.toBeInTheDocument();
   });
 
