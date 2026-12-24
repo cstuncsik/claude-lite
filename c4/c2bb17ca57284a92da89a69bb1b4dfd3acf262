@@ -1,0 +1,25 @@
+src-tauri/src/windows.rs
+  s_65f4917ba37bd6::t_76c74af30e0a7e 307,319,330
+  s_65f4917ba37bd6::t_808f79d5241eb5 72-73,81-87,89
+  s_65f4917ba37bd6::t_8be37aad1c1873 71,77-78,90,148-149
+src-tauri/Cargo.toml
+  s_65f4917ba37bd6::t_8be37aad1c1873 24-25
+src-tauri/src/commands/profiles.rs
+  s_65f4917ba37bd6::t_8be37aad1c1873 108-111
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "c4c2bb17ca57284a92da89a69bb1b4dfd3acf262",
+  "prompts": {},
+  "sessions": {
+    "s_65f4917ba37bd6": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "10ba74b2-8430-4b2d-925b-fda3aaf9d118",
+        "model": "claude-fable-5-2"
+      },
+      "human_author": "Csaba Tuncsik <csaba.tuncsik@gmail.com>"
+    }
+  }
+}
