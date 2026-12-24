@@ -70,14 +70,24 @@ pub async fn close<R: Runtime>(
 
 /// Shows an error that has no window to appear in, as a dialog and on stderr. With `exit` the
 /// app quits when the dialog is dismissed, unless a window has opened by then.
-pub fn report(app: &AppHandle, message: &str, exit: bool) {
+pub fn report<R: Runtime>(app: &AppHandle<R>, message: &str, exit: bool) {
     eprintln!("{message}");
-    let handle = app.clone();
-    app.dialog().message(message).kind(MessageDialogKind::Error).show(move |_| {
-        if exit && handle.webview_windows().is_empty() {
-            // Not `handle.exit(1)`: under `Builder::run` its code is dropped and the app exits 0.
-            std::process::exit(1);
+    let (handle, message) = (app.clone(), message.to_string());
+    // On the main thread: only there does a window give the handle that `parent` needs.
+    let _ = app.run_on_main_thread(move || {
+        let mut dialog = handle.dialog().message(message).kind(MessageDialogKind::Error);
+        // On a window when there is one, the focused one first: without a parent the alert is
+        // a system one that belongs to no app and can sit behind what the user is looking at.
+        let windows = handle.webview_windows().into_values();
+        if let Some(window) = windows.max_by_key(|window| window.is_focused().unwrap_or(false)) {
+            dialog = dialog.parent(&window);
         }
+        dialog.show(move |_| {
+            if exit && handle.webview_windows().is_empty() {
+                // Not `handle.exit(1)`: under `Builder::run` its code is dropped and the app exits 0.
+                std::process::exit(1);
+            }
+        });
     });
 }
 
@@ -122,6 +132,20 @@ pub async fn open_for_args<R: Runtime>(app: &AppHandle<R>, args: &[String]) -> R
     let _deleting = state.deleting.lock().await;
     let profile = launch_profile(&state.db, args).await?;
     open(app, &state.db, &profile).await
+}
+
+/// Opens the window a second launch asks for. The single-instance listener calls this.
+pub fn second_launch<R: Runtime>(app: &AppHandle<R>, args: Vec<String>) {
+    let app = app.clone();
+    // A thread, not a task: the listener blocks the runtime worker it calls from, and a task
+    // spawned there waits in that worker's own slot until the next launch arrives.
+    std::thread::spawn(move || {
+        tauri::async_runtime::block_on(async {
+            if let Err(e) = open_for_args(&app, &args).await {
+                report(&app, &e.message, false);
+            }
+        })
+    });
 }
 
 #[cfg(test)]
@@ -266,6 +290,36 @@ mod tests {
         launch.await.unwrap();
         assert!(app.get_webview_window(&label(&default.id)).is_some());
 
+        pool.close().await;
+        std::fs::remove_file(path).ok();
+    }
+
+    #[tokio::test]
+    async fn a_second_launch_opens_its_window_while_the_listener_keeps_its_thread() {
+        let (pool, path, default, _) = default_and_work().await;
+        let app = tauri::test::mock_app();
+        app.manage(AppState {
+            db: pool.clone(),
+            profiles_dir: path.with_extension("profiles"),
+            answers: Default::default(),
+            deleting: Default::default(),
+        });
+        let handle = app.handle().clone();
+        let (opened, wait) = std::sync::mpsc::channel();
+        // As the plugin's listener does: called from a runtime worker that it never gives back.
+        tauri::async_runtime::spawn(async move {
+            second_launch(&handle, args(&["app"]));
+            let give_up = std::time::Instant::now() + std::time::Duration::from_secs(2);
+            while handle.webview_windows().is_empty() && std::time::Instant::now() < give_up {
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+            opened.send(handle.webview_windows().len()).unwrap();
+        });
+
+        let windows = tokio::task::spawn_blocking(move || wait.recv().unwrap()).await.unwrap();
+
+        assert_eq!(windows, 1, "the window did not open while the listener held its thread");
+        assert!(app.get_webview_window(&label(&default.id)).is_some());
         pool.close().await;
         std::fs::remove_file(path).ok();
     }

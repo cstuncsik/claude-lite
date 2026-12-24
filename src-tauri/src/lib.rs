@@ -12,14 +12,7 @@ use tauri::Manager;
 pub fn run() {
     tauri::Builder::default()
         // First, so a second launch hands its arguments over before anything else starts.
-        .plugin(tauri_plugin_single_instance::init(|app, args, _cwd| {
-            let app = app.clone();
-            tauri::async_runtime::spawn(async move {
-                if let Err(e) = windows::open_for_args(&app, &args).await {
-                    windows::report(&app, &e.message, false);
-                }
-            });
-        }))
+        .plugin(tauri_plugin_single_instance::init(|app, args, _cwd| windows::second_launch(app, args)))
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_dialog::init())
         .setup(|app| {
