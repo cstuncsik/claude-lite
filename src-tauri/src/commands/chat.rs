@@ -231,7 +231,7 @@ pub async fn send_message(
     );
 
     // Stream response from Claude
-    state.answers.lock().unwrap().insert(chat_id.clone(), answer);
+    state.answers.lock().unwrap().insert(chat_id.clone(), (profile_id.clone(), answer));
     let result = loop {
         let turn = engine::run(
             &profile,
@@ -269,16 +269,26 @@ pub async fn send_message(
 
 /// The user's Allow or Deny for a permission prompt of the chat's running turn.
 #[tauri::command]
-pub async fn answer_permission(
+pub fn answer_permission(
     window: WebviewWindow,
     state: State<'_, AppState>,
     chat_id: String,
     request_id: String,
     allow: bool,
 ) -> Result<()> {
-    own_chat(&state, window.label(), &chat_id).await?;
+    answer(&state, window.label(), &chat_id, request_id, allow)
+}
+
+/// Hands the answer to the chat's running turn, from a window of the turn's profile only. The
+/// turn says whose it is, not the stored chat: that can be gone by now, deleted with its
+/// project while the prompt is still on screen.
+fn answer(state: &AppState, window_label: &str, chat_id: &str, request_id: String, allow: bool) -> Result<()> {
+    let own = windows::profile_of(window_label)?;
     let waiting = state.answers.lock().unwrap();
-    let sent = waiting.get(&chat_id).map(|answer| answer.send((request_id, allow)));
+    let sent = waiting
+        .get(chat_id)
+        .filter(|(profile_id, _)| *profile_id == own)
+        .map(|(_, answer)| answer.send((request_id, allow)));
     match sent {
         Some(Ok(())) => Ok(()),
         _ => Err(AppError {
@@ -404,6 +414,25 @@ mod tests {
         };
 
         assert_eq!(until_closed(|| true, turn).await.unwrap(), 7);
+    }
+
+    #[tokio::test]
+    async fn a_permission_answer_reaches_the_turn_from_its_own_profiles_window_only() {
+        let (state, _temp) = crate::testing::state().await;
+        let (to_turn, mut answers) = mpsc::unbounded_channel();
+        // No chat "c1" is stored: it went with its project, and its prompt is still on screen.
+        state.answers.lock().unwrap().insert("c1".to_string(), ("p1".to_string(), to_turn));
+
+        answer(&state, "profile-p1", "c1", "r1".to_string(), true).unwrap();
+        assert_eq!(answers.try_recv().unwrap(), ("r1".to_string(), true));
+
+        for (window, chat) in [("profile-p2", "c1"), ("profile-p1", "c2")] {
+            let message = answer(&state, window, chat, "r2".to_string(), true).unwrap_err().message;
+            assert_eq!(message, "This chat is not waiting for a permission answer");
+        }
+        let message = answer(&state, "main", "c1", "r2".to_string(), true).unwrap_err().message;
+        assert_eq!(message, "This window does not belong to a profile");
+        assert!(answers.try_recv().is_err(), "an answer from another window reached the turn");
     }
 
     #[tokio::test]

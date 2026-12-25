@@ -11,8 +11,9 @@ pub struct AppState {
     pub db: SqlitePool,
     /// Each profile's CLI config dir is `profiles_dir/<profile id>`.
     pub profiles_dir: PathBuf,
-    /// Chat id -> where to send the user's answer to a permission prompt, while its turn runs.
-    pub answers: Mutex<HashMap<String, mpsc::UnboundedSender<(String, bool)>>>,
+    /// Chat id -> the profile its turn runs as, and where to send the user's answer to a
+    /// permission prompt, while the turn runs.
+    pub answers: Mutex<HashMap<String, (String, mpsc::UnboundedSender<(String, bool)>)>>,
     /// Held for a whole profile delete, so two deletes cannot each count on the other's profile
     /// being the one that remains, and while a window opens, so none opens on a profile that is
     /// being deleted.
