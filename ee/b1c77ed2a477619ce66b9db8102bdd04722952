@@ -1,0 +1,23 @@
+src-tauri/src/windows.rs
+  s_65f4917ba37bd6::t_9521fad548818a 8,10,33-68,82-84,87-101
+  s_65f4917ba37bd6::t_4bf93de92270d1 201-233
+  s_65f4917ba37bd6::t_e2f986dbf20a35 234
+src-tauri/tauri.conf.json
+  s_65f4917ba37bd6::t_9521fad548818a 15
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "eeb1c77ed2a477619ce66b9db8102bdd04722952",
+  "prompts": {},
+  "sessions": {
+    "s_65f4917ba37bd6": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "10ba74b2-8430-4b2d-925b-fda3aaf9d118",
+        "model": "claude-fable-5-2"
+      },
+      "human_author": "Csaba Tuncsik <csaba.tuncsik@gmail.com>"
+    }
+  }
+}
