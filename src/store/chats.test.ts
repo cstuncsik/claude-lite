@@ -288,9 +288,47 @@ describe('useChatsStore', () => {
     await useChatsStore.getState().sendMessage('hello');
 
     const s = useChatsStore.getState();
-    expect(s.error).toContain('boom');
+    expect(s.error).toBeNull();
+    expect(s.turnErrors.c1).toContain('boom');
     expect(s.isSending).toBe(false);
     expect(s.permissions).toEqual([]);
+  });
+
+  it('sendMessage keeps a failed turn\'s error with its chat when another chat is open by then', async () => {
+    useChatsStore.setState({ currentChat: makeChat({ id: 'c1' }) });
+    vi.mocked(api.listMessages).mockResolvedValue([]);
+    vi.mocked(api.sendMessage).mockImplementation(async () => {
+      await useChatsStore.getState().selectChat(makeChat({ id: 'c2' }));
+      throw new Error('boom');
+    });
+
+    await useChatsStore.getState().sendMessage('hello');
+
+    const failed = useChatsStore.getState();
+    expect(failed.currentChat?.id).toBe('c2');
+    expect(failed.error).toBeNull();
+    expect(failed.turnErrors.c1).toContain('boom');
+
+    // A turn in the other chat leaves it alone: it is still there when the user comes back.
+    vi.mocked(api.sendMessage).mockResolvedValue({ id: 'm2', chat_id: 'c2', role: 'assistant', content: 'hey', created_at: '' });
+    await useChatsStore.getState().sendMessage('elsewhere');
+
+    expect(api.sendMessage).toHaveBeenLastCalledWith('c2', 'elsewhere', undefined, undefined, undefined, undefined, undefined);
+    expect(useChatsStore.getState().turnErrors.c1).toContain('boom');
+  });
+
+  it('sendMessage drops the error of the chat\'s turn before', async () => {
+    useChatsStore.setState({ currentChat: makeChat({ id: 'c1', title: 'Named' }), turnErrors: { c1: 'boom', c2: 'other' } });
+    let whileRunning = useChatsStore.getState();
+    vi.mocked(api.sendMessage).mockImplementation(async () => {
+      whileRunning = useChatsStore.getState();
+      return { id: 'm2', chat_id: 'c1', role: 'assistant', content: 'hey', created_at: '' };
+    });
+
+    await useChatsStore.getState().sendMessage('again');
+
+    expect(whileRunning.turnErrors).toEqual({ c2: 'other' });
+    expect(useChatsStore.getState().turnErrors).toEqual({ c2: 'other' });
   });
 
   it('selectChat drops an answer that arrives after another chat was opened', async () => {

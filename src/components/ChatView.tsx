@@ -6,6 +6,17 @@ import MessageInput from "./MessageInput";
 import type { Block, Message, PermissionRequest } from "../lib/types";
 import "highlight.js/styles/github-dark.css";
 
+// Whether a link in an answer leads elsewhere on the web: the window hands such a link to the
+// browser. Any other (a relative path, an unsafe link that was emptied, the app's own address)
+// would load in the window, in place of the app.
+function isWebLink(href: string) {
+	try {
+		return /^https?:\/\//i.test(href) && new URL(href).origin !== location.origin;
+	} catch {
+		return false;
+	}
+}
+
 const markdownComponents: Components = {
 	code({ node, inline, className, children, ...props }: any) {
 		return inline ? (
@@ -46,6 +57,22 @@ const markdownComponents: Components = {
 	},
 	strong({ children }) {
 		return <strong className="font-semibold text-white">{children}</strong>;
+	},
+	a({ href = "", title, children }) {
+		if (isWebLink(href)) {
+			return (
+				<a href={href} title={title}>
+					{children}
+				</a>
+			);
+		}
+		// No link, but it still says where it pointed.
+		return (
+			<>
+				{children}
+				{href && ` (${href})`}
+			</>
+		);
 	},
 	blockquote({ children }) {
 		return (
@@ -194,6 +221,7 @@ export default function ChatView() {
 		messages,
 		streamingBlocks,
 		streamingChatId,
+		turnErrors,
 		permissions,
 		mcpServers,
 		answerPermission,
@@ -405,7 +433,7 @@ export default function ChatView() {
 							<div className="w-full min-w-0 rounded-2xl px-5 py-3 bg-slate-800/80 backdrop-blur text-slate-100 border border-slate-700/50 shadow-lg">
 								<div className="flex items-center gap-2 mb-2 pb-2 border-b border-slate-700/50">
 									<svg
-										className="w-5 h-5 text-orange-300 animate-pulse"
+										className={`w-5 h-5 text-orange-300 ${isSending ? "animate-pulse" : ""}`}
 										fill="none"
 										stroke="currentColor"
 										viewBox="0 0 24 24"
@@ -420,11 +448,14 @@ export default function ChatView() {
 									<span className="text-xs font-semibold text-teal-400 uppercase tracking-wider">
 										Claude
 									</span>
-									<span className="text-xs text-teal-500">
-										{isSending && streamingBlocks[streamingBlocks.length - 1]?.type === "thinking"
-											? "thinking..."
-											: "typing..."}
-									</span>
+									{/* A failed turn keeps its box, but it is no longer running. */}
+									{isSending && (
+										<span className="text-xs text-teal-500">
+											{streamingBlocks[streamingBlocks.length - 1]?.type === "thinking"
+												? "thinking..."
+												: "typing..."}
+										</span>
+									)}
 								</div>
 								<Blocks blocks={streamingBlocks} />
 								{permissions.map((request) => (
@@ -465,13 +496,18 @@ export default function ChatView() {
 						{notConnected ? `MCP servers: ${notConnected}` : null}
 					</p>
 
-					{error && (
-						<p
-							role="alert"
-							className="mb-6 px-4 py-3 rounded-xl border border-red-400/40 bg-red-500/10 text-red-200 text-sm break-words"
-						>
-							{error}
-						</p>
+					{/* The second is why this chat's last turn failed: it stays until its next turn. */}
+					{[error, turnErrors[currentChat.id]].map(
+						(message, i) =>
+							message && (
+								<p
+									key={i}
+									role="alert"
+									className="mb-6 px-4 py-3 rounded-xl border border-red-400/40 bg-red-500/10 text-red-200 text-sm break-words"
+								>
+									{message}
+								</p>
+							),
 					)}
 
 					<div ref={messagesEndRef} />

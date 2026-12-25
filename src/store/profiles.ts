@@ -17,7 +17,8 @@ interface ProfilesState {
   open: (profileId: string) => Promise<void>;
   // True when the profile was created, also when its window then failed to open.
   create: (name: string, authKind: AuthKind, apiKey?: string) => Promise<boolean>;
-  remove: (profileId: string) => Promise<void>;
+  // Deletes this window's profile. The backend closes the window.
+  remove: () => Promise<void>;
   login: () => Promise<void>;
   setApiKey: (apiKey: string) => Promise<void>;
   refreshStatus: () => Promise<void>;
@@ -50,7 +51,7 @@ export const useProfilesStore = create<ProfilesState>((set, get) => {
 
     init: () =>
       run(async () => {
-        const [profiles, currentId] = await Promise.all([api.listProfiles(), api.activeProfile()]);
+        const [profiles, currentId] = await Promise.all([api.listProfiles(), api.windowProfile()]);
         set({ profiles, currentId });
         await get().refreshStatus();
       }),
@@ -83,47 +84,38 @@ export const useProfilesStore = create<ProfilesState>((set, get) => {
       return created;
     },
 
-    remove: (profileId) =>
+    remove: () =>
       run(async () => {
-        await api.deleteProfile(profileId);
+        await api.deleteProfile();
       }),
 
     login: () =>
       run(async () => {
-        const { currentId } = get();
-        if (currentId) set({ status: await api.loginProfile(currentId) });
+        set({ status: await api.loginProfile() });
       }),
 
     setApiKey: (apiKey) =>
       run(async () => {
-        const { currentId } = get();
-        if (!currentId) return;
-        await api.setProfileApiKey(currentId, apiKey);
+        await api.setProfileApiKey(apiKey);
         await get().refreshStatus();
       }),
 
     refreshStatus: async () => {
-      const { currentId } = get();
-      if (!currentId) return;
-      set({ status: await api.profileStatus(currentId) });
+      set({ status: await api.profileStatus() });
     },
 
     loadMcpConfig: async () => {
-      const { currentId } = get();
-      if (!currentId) return null;
       let text: string | null = null;
       await run(async () => {
-        text = await api.getMcpConfig(currentId);
+        text = await api.getMcpConfig();
       });
       return text;
     },
 
     saveMcpConfig: async (config) => {
-      const { currentId } = get();
-      if (!currentId) return false;
       set({ isBusy: true });
       try {
-        await api.saveMcpConfig(currentId, config);
+        await api.saveMcpConfig(config);
         // The warnings under the chats describe the old config.
         useChatsStore.setState({ mcpServers: {} });
       } finally {

@@ -3,6 +3,8 @@ mod db;
 mod engine;
 mod error;
 mod state;
+#[cfg(test)]
+mod testing;
 mod windows;
 
 use state::AppState;
@@ -24,16 +26,31 @@ pub fn run() {
             println!("App data directory: {:?}", app_dir);
             println!("Database path: {:?}", db_path);
 
+            // A signal ends the app without a quit and does not reach the CLIs. Quit on it, so
+            // the exit below ends them.
+            #[cfg(unix)]
+            {
+                let app_handle = app_handle.clone();
+                tauri::async_runtime::spawn(async move {
+                    match engine::end_signal() {
+                        Ok(signal) => signal.await,
+                        Err(e) => return eprintln!("A signal will not end the CLIs: {}", e.message),
+                    }
+                    app_handle.exit(0);
+                    // The signals stay caught, so a quit that hangs is ended on the next one.
+                    if let Ok(signal) = engine::end_signal() {
+                        signal.await;
+                        engine::kill_all();
+                        std::process::exit(1);
+                    }
+                });
+            }
+
             // Initialize DB and state
             tauri::async_runtime::block_on(async move {
                 let pool = db::init_db(db_path.clone()).await
                     .unwrap_or_else(|e| panic!("Failed to initialize database at {:?}: {}", db_path, e));
-                app_handle.manage(AppState {
-                    db: pool,
-                    profiles_dir: app_dir.join("profiles"),
-                    answers: Default::default(),
-                    deleting: Default::default(),
-                });
+                app_handle.manage(AppState::new(pool, app_dir.join("profiles")));
                 let args: Vec<String> = std::env::args().collect();
                 if let Err(e) = windows::open_for_args(&app_handle, &args).await {
                     windows::report(&app_handle, &e.message, true);
@@ -44,7 +61,7 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             commands::list_profiles,
-            commands::active_profile,
+            commands::window_profile,
             commands::create_profile,
             commands::open_profile,
             commands::set_profile_api_key,
@@ -71,6 +88,13 @@ pub fn run() {
             commands::set_chat_permission_mode,
             commands::generate_title,
         ])
-        .run(tauri::generate_context!())
-        .expect("error while running tauri application");
+        .build(tauri::generate_context!())
+        .expect("error while running tauri application")
+        .run(|_, event| {
+            // A quit, or the last window closed, mid-turn: the turn is not dropped, so its CLI
+            // would run on.
+            if let tauri::RunEvent::Exit = event {
+                engine::kill_all();
+            }
+        });
 }

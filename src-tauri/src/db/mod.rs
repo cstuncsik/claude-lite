@@ -185,15 +185,26 @@ pub async fn list_projects(pool: &SqlitePool, profile_id: &str) -> Result<Vec<Pr
     Ok(projects)
 }
 
+/// What a command on a project that is gone says, in place of the database's own error.
+pub const PROJECT_DELETED: &str = "This project was deleted";
+
 pub async fn get_project(pool: &SqlitePool, project_id: &str) -> Result<Project> {
-    let project = sqlx::query_as::<_, Project>(
+    sqlx::query_as::<_, Project>(
         "SELECT id, name, settings_json, created_at, updated_at FROM projects WHERE id = ?",
     )
     .bind(project_id)
-    .fetch_one(pool)
-    .await?;
+    .fetch_optional(pool)
+    .await?
+    .context(PROJECT_DELETED)
+}
 
-    Ok(project)
+/// The profile a project belongs to.
+pub async fn project_profile_id(pool: &SqlitePool, project_id: &str) -> Result<String> {
+    sqlx::query_scalar("SELECT profile_id FROM projects WHERE id = ?")
+        .bind(project_id)
+        .fetch_optional(pool)
+        .await?
+        .context(PROJECT_DELETED)
 }
 
 pub async fn update_project_settings(
@@ -235,14 +246,16 @@ pub async fn create_chat(
     // The chat keeps the folder its project has now, whatever the project is pointed at later.
     let cwd = match &project_id {
         Some(pid) => {
-            // Not found for another profile's project: a chat never lands in one.
+            // Not found for another profile's project: a chat never lands in one. That takes
+            // a made-up id, so the message names what the user can run into.
             let settings_json: String = sqlx::query_scalar(
                 "SELECT settings_json FROM projects WHERE id = ? AND profile_id = ?",
             )
             .bind(pid)
             .bind(profile_id)
-            .fetch_one(pool)
-            .await?;
+            .fetch_optional(pool)
+            .await?
+            .context(PROJECT_DELETED)?;
             serde_json::from_str::<ProjectSettings>(&settings_json)?.folder
         }
         None => None,
@@ -297,25 +310,26 @@ pub async fn list_chats(
     Ok(chats)
 }
 
+/// What a command on a chat that is gone says, in place of the database's own error.
+pub const CHAT_DELETED: &str = "This chat was deleted";
+
 pub async fn get_chat(pool: &SqlitePool, chat_id: &str) -> Result<Chat> {
-    let chat = sqlx::query_as::<_, Chat>(
+    sqlx::query_as::<_, Chat>(
         "SELECT id, project_id, title, cwd, permission_mode, created_at, updated_at FROM chats WHERE id = ?",
     )
     .bind(chat_id)
-    .fetch_one(pool)
-    .await?;
-
-    Ok(chat)
+    .fetch_optional(pool)
+    .await?
+    .context(CHAT_DELETED)
 }
 
 /// The profile a chat belongs to: its CLI session lives in that profile's config dir.
 pub async fn chat_profile_id(pool: &SqlitePool, chat_id: &str) -> Result<String> {
-    let id = sqlx::query_scalar("SELECT profile_id FROM chats WHERE id = ?")
+    sqlx::query_scalar("SELECT profile_id FROM chats WHERE id = ?")
         .bind(chat_id)
-        .fetch_one(pool)
-        .await?;
-
-    Ok(id)
+        .fetch_optional(pool)
+        .await?
+        .context(CHAT_DELETED)
 }
 
 pub async fn update_chat_title(pool: &SqlitePool, chat_id: &str, title: String) -> Result<()> {
@@ -367,7 +381,13 @@ pub async fn create_message(pool: &SqlitePool, message: Message) -> Result<()> {
     .bind(&message.blocks)
     .bind(&message.created_at)
     .execute(pool)
-    .await?;
+    .await
+    // The only foreign key of a message is its chat: gone, when a turn ends after its chat
+    // was deleted, alone or with its project.
+    .map_err(|e| match e.as_database_error() {
+        Some(db) if db.is_foreign_key_violation() => anyhow::anyhow!(CHAT_DELETED),
+        _ => e.into(),
+    })?;
 
     // Update chat's updated_at timestamp
     sqlx::query("UPDATE chats SET updated_at = ? WHERE id = ?")
@@ -393,14 +413,12 @@ pub async fn list_messages(pool: &SqlitePool, chat_id: &str) -> Result<Vec<Messa
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    fn temp_db() -> PathBuf {
-        std::env::temp_dir().join(format!("claude-lite-test-{}.db", uuid::Uuid::new_v4()))
-    }
+    use crate::testing::Temp;
 
     #[tokio::test]
     async fn profiles_scope_projects_and_chats_and_cascade_on_delete() {
-        let path = temp_db();
+        let temp = Temp::new();
+        let path = temp.join("claude.db");
         let pool = init_db(path.clone()).await.unwrap();
 
         let profiles = list_profiles(&pool).await.unwrap();
@@ -444,12 +462,12 @@ mod tests {
         let pool = init_db(path.clone()).await.unwrap();
         assert_eq!(list_profiles(&pool).await.unwrap().len(), 1);
         pool.close().await;
-        std::fs::remove_file(path).ok();
     }
 
     #[tokio::test]
     async fn a_chat_keeps_the_folder_its_project_had_when_it_was_created() {
-        let path = temp_db();
+        let temp = Temp::new();
+        let path = temp.join("claude.db");
         let pool = init_db(path.clone()).await.unwrap();
         let profile = &list_profiles(&pool).await.unwrap()[0].id;
         let project = create_project(&pool, profile, "P".to_string()).await.unwrap();
@@ -480,12 +498,12 @@ mod tests {
         assert_eq!(list_messages(&pool, &chat.id).await.unwrap()[0].blocks, message.blocks);
 
         pool.close().await;
-        std::fs::remove_file(path).ok();
     }
 
     #[tokio::test]
     async fn default_profile_adopts_chats_from_before_profiles_existed() {
-        let path = temp_db();
+        let temp = Temp::new();
+        let path = temp.join("claude.db");
         let legacy = SqlitePool::connect(&format!("sqlite:{}?mode=rwc", path.display()))
             .await
             .unwrap();
@@ -517,6 +535,45 @@ mod tests {
         create_message(&pool, Message::new_assistant("old".to_string(), "hey".to_string())).await.unwrap();
         assert_eq!(list_messages(&pool, "old").await.unwrap().len(), 2);
         pool.close().await;
-        std::fs::remove_file(path).ok();
+    }
+
+    #[tokio::test]
+    async fn a_deleted_chat_is_named_as_such_not_as_a_database_error() {
+        let temp = Temp::new();
+        let pool = init_db(temp.join("claude.db")).await.unwrap();
+        let profile = list_profiles(&pool).await.unwrap().remove(0).id;
+        let project = create_project(&pool, &profile, "P".to_string()).await.unwrap();
+        let chat = create_chat(&pool, &profile, Some(project.id.clone())).await.unwrap().id;
+        // As a turn does that ends after its chat went with its project.
+        delete_project(&pool, &project.id).await.unwrap();
+
+        let saved = create_message(&pool, Message::new_assistant(chat.clone(), "late".to_string())).await;
+        assert_eq!(saved.unwrap_err().to_string(), CHAT_DELETED);
+        assert_eq!(chat_profile_id(&pool, &chat).await.unwrap_err().to_string(), CHAT_DELETED);
+
+        // Any other failed save keeps the database's own words.
+        let kept = create_chat(&pool, &profile, None).await.unwrap().id;
+        let mut twice = Message::new_assistant(kept, "hi".to_string());
+        create_message(&pool, twice.clone()).await.unwrap();
+        twice.content = "again".to_string();
+        assert_ne!(create_message(&pool, twice).await.unwrap_err().to_string(), CHAT_DELETED);
+        pool.close().await;
+    }
+
+    #[tokio::test]
+    async fn a_deleted_project_is_named_as_such_not_as_a_database_error() {
+        let temp = Temp::new();
+        let pool = init_db(temp.join("claude.db")).await.unwrap();
+        let profile = list_profiles(&pool).await.unwrap().remove(0).id;
+        let project = create_project(&pool, &profile, "P".to_string()).await.unwrap().id;
+        let chat = create_chat(&pool, &profile, Some(project.clone())).await.unwrap().id;
+        delete_project(&pool, &project).await.unwrap();
+
+        let said = |e: anyhow::Error| e.to_string();
+        assert_eq!(said(project_profile_id(&pool, &project).await.unwrap_err()), PROJECT_DELETED);
+        assert_eq!(said(get_project(&pool, &project).await.unwrap_err()), PROJECT_DELETED);
+        assert_eq!(said(create_chat(&pool, &profile, Some(project)).await.unwrap_err()), PROJECT_DELETED);
+        assert_eq!(said(get_chat(&pool, &chat).await.unwrap_err()), CHAT_DELETED);
+        pool.close().await;
     }
 }

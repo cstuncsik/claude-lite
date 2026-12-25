@@ -11,6 +11,9 @@ interface ChatsState {
   // The running turn so far. It belongs to streamingChatId, which may not be the chat on screen.
   streamingBlocks: Block[];
   streamingChatId: string | null;
+  // Chat id to why its last turn failed. Kept until that chat's next turn, so it is still
+  // there when the user comes back from another chat.
+  turnErrors: Record<string, string>;
   // Tool calls of the running turn that wait for Allow or Deny.
   permissions: PermissionRequest[];
   // Chat id to the MCP servers its last turn started. Kept while the next turn starts them again.
@@ -62,6 +65,7 @@ export const useChatsStore = create<ChatsState>((set, get) => ({
   isSending: false,
   streamingBlocks: [],
   streamingChatId: null,
+  turnErrors: {},
   permissions: [],
   mcpServers: {},
   error: null,
@@ -142,6 +146,7 @@ export const useChatsStore = create<ChatsState>((set, get) => ({
       isSending: true,
       streamingBlocks: [],
       streamingChatId: chat.id,
+      turnErrors: Object.fromEntries(Object.entries(state.turnErrors).filter(([id]) => id !== chat.id)),
       permissions: [],
       error: null,
     }));
@@ -171,8 +176,13 @@ export const useChatsStore = create<ChatsState>((set, get) => ({
         }
       }
     } catch (error) {
-      // What streamed before the failure stays on screen, next to the error.
-      set({ error: String(error), isSending: false, permissions: [] });
+      // What streamed before the failure stays on screen, next to the error. Both belong to
+      // the turn's chat: the user may have another one open by now.
+      set((state) => ({
+        turnErrors: { ...state.turnErrors, [chat.id]: String(error) },
+        isSending: false,
+        permissions: [],
+      }));
     }
   },
 

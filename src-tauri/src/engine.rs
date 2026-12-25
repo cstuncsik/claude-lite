@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::time::Duration;
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
-use tokio::process::{ChildStdin, Command};
+use tokio::process::{Child, ChildStdin, Command};
 use tokio::sync::mpsc;
 
 /// One persona: its own CLI config dir (login, sessions, settings) and how it pays.
@@ -95,6 +95,147 @@ fn command(profile: &Profile, cwd: Option<&Path>) -> Result<Command> {
     Ok(cmd)
 }
 
+#[cfg(unix)]
+extern "C" {
+    fn kill(pid: i32, signal: i32) -> i32;
+}
+
+/// Starts the CLI in a process group of its own and registers the group, so that dropping the
+/// `Group` ends the CLI together with what it started.
+fn start(cmd: &mut Command) -> Result<(Child, Group)> {
+    #[cfg(unix)]
+    cmd.process_group(0);
+    let child = cmd.kill_on_drop(true).spawn().map_err(start_error)?;
+    let group = Group::of(&child);
+    Ok((child, group))
+}
+
+/// Waits for the CLI to end by itself, and says whether it did what it was started for.
+async fn finish(child: &mut Child, group: &mut Group) -> Result<()> {
+    let status = child.wait().await?;
+    group.ended();
+    if status.success() {
+        Ok(())
+    } else {
+        Err(AppError {
+            message: format!("claude exited with {status}"),
+        })
+    }
+}
+
+/// The process groups of the CLIs that are running.
+static GROUPS: std::sync::Mutex<Vec<u32>> = std::sync::Mutex::new(Vec::new());
+
+/// A started CLI's process group. Dropped while the CLI runs, it kills the CLI and what the CLI
+/// started (MCP servers, shell commands), which killing the CLI alone leaves behind.
+// ponytail: unix only; elsewhere kill_on_drop still ends the CLI itself. What the CLI started is
+// listed once, right before the kill: a process whose parent had ended by then survives. And
+// only a quit or one of `end_signal`'s signals ends the CLIs with the app, a crash does not.
+struct Group(Option<u32>);
+
+impl Group {
+    fn of(child: &Child) -> Self {
+        let id = child.id();
+        GROUPS.lock().unwrap().extend(id);
+        Group(id)
+    }
+
+    /// The CLI has ended by itself. Its id may be another process's from here on, so nothing
+    /// is killed any more.
+    fn ended(&mut self) -> Option<u32> {
+        let id = self.0.take()?;
+        GROUPS.lock().unwrap().retain(|group| *group != id);
+        Some(id)
+    }
+}
+
+impl Drop for Group {
+    fn drop(&mut self) {
+        if let Some(id) = self.0 {
+            // Registered until it is killed: the kill takes a moment, and a quit in that
+            // moment must still find it.
+            kill_group(id);
+            self.ended();
+        }
+    }
+}
+
+/// Kills the CLI's process group, and what descends from the CLI outside of it: the CLI starts
+/// its shell commands in sessions of their own, which a signal to the group does not reach.
+fn kill_group(id: u32) {
+    #[cfg(unix)]
+    {
+        // As a group, 0 would be this app's own and 1 every process of the user.
+        let Some(group) = i32::try_from(id).ok().filter(|group| *group > 1) else {
+            return;
+        };
+        // Listed first: once the CLI is gone, what it started is nobody's child any more.
+        let started = descendants(group);
+        // A negative pid means the group. 9 is SIGKILL on every unix.
+        for pid in std::iter::once(-group).chain(started) {
+            // SAFETY: kill takes two integers and touches no memory.
+            unsafe { kill(pid, 9) };
+        }
+    }
+    #[cfg(not(unix))]
+    let _ = id;
+}
+
+/// Every process that descends from `pid`, by what `ps` says each process's parent is.
+#[cfg(unix)]
+fn descendants(pid: i32) -> Vec<i32> {
+    let listed = std::process::Command::new("ps").args(["-A", "-o", "pid=,ppid="]).output();
+    let listed = listed.map(|ps| String::from_utf8_lossy(&ps.stdout).into_owned()).unwrap_or_default();
+    let parents: Vec<(i32, i32)> = listed
+        .lines()
+        .filter_map(|line| {
+            let mut ids = line.split_whitespace().map(|id| id.parse().ok());
+            Some((ids.next()??, ids.next()??))
+        })
+        .collect();
+    started_by(pid, &parents)
+}
+
+/// What `pid` started, and what those started in turn. `parents` pairs each process with its
+/// parent.
+#[cfg(unix)]
+fn started_by(pid: i32, parents: &[(i32, i32)]) -> Vec<i32> {
+    let mut found = vec![pid];
+    let mut next = 0;
+    while next < found.len() {
+        let children: Vec<i32> = parents
+            .iter()
+            .filter(|(child, parent)| *parent == found[next] && !found.contains(child))
+            .map(|(child, _)| *child)
+            .collect();
+        found.extend(children);
+        next += 1;
+    }
+    found.split_off(1)
+}
+
+/// Ends every CLI that still runs. For when the app exits: nothing is dropped then.
+pub fn kill_all() {
+    GROUPS.lock().unwrap().drain(..).for_each(kill_group);
+}
+
+/// Resolves on a signal that would end the app without a quit: a closed terminal, Ctrl-C, a
+/// plain `kill`. The CLIs run in groups of their own, so none of these reaches them.
+#[cfg(unix)]
+pub fn end_signal() -> Result<impl std::future::Future<Output = ()>> {
+    use tokio::signal::unix::{signal, SignalKind};
+    let mut hang_up = signal(SignalKind::hangup())?;
+    let mut interrupt = signal(SignalKind::interrupt())?;
+    let mut terminate = signal(SignalKind::terminate())?;
+    Ok(async move {
+        tokio::select! {
+            _ = hang_up.recv() => {}
+            _ = interrupt.recv() => {}
+            _ = terminate.recv() => {}
+        }
+    })
+}
+
 fn start_error(e: std::io::Error) -> AppError {
     AppError {
         message: format!("Could not start the claude CLI: {e}"),
@@ -116,19 +257,19 @@ pub async fn auth_status(profile: &Profile) -> Result<serde_json::Value> {
 // ponytail: no terminal, so if the browser cannot reach the CLI's local callback and the CLI
 // asks for a pasted code, this waits out the timeout. Add a pty if that ever happens.
 pub async fn login(profile: &Profile) -> Result<()> {
-    let child = command(profile, None)?
-        .args(["auth", "login", "--claudeai"])
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::piped())
-        .kill_on_drop(true)
-        .spawn()
-        .map_err(start_error)?;
+    let (child, mut group) = start(
+        command(profile, None)?
+            .args(["auth", "login", "--claudeai"])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::piped()),
+    )?;
     let output = tokio::time::timeout(Duration::from_secs(300), child.wait_with_output())
         .await
         .map_err(|_| AppError {
             message: "Login timed out after 5 minutes".to_string(),
         })??;
+    group.ended();
     if output.status.success() {
         Ok(())
     } else {
@@ -138,15 +279,16 @@ pub async fn login(profile: &Profile) -> Result<()> {
     }
 }
 
+/// Removes the profile's login. Fails when the CLI says it could not: it exits with 1 then.
 pub async fn logout(profile: &Profile) -> Result<()> {
-    command(profile, None)?
-        .args(["auth", "logout"])
-        .stdin(Stdio::null())
-        .kill_on_drop(true)
-        .output()
-        .await
-        .map_err(start_error)?;
-    Ok(())
+    let (mut child, mut group) = start(
+        command(profile, None)?
+            .args(["auth", "logout"])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null()),
+    )?;
+    finish(&mut child, &mut group).await
 }
 
 /// One entry of the init line's `mcp_servers`. A status other than "connected" is shown as a warning.
@@ -507,13 +649,7 @@ pub async fn run(
 ) -> Result<Vec<Block>> {
     let mut cmd = turn_command(profile, session, model, effort, system_prompt, tools.as_deref())?;
 
-    let mut child = cmd
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .kill_on_drop(true)
-        .spawn()
-        .map_err(start_error)?;
+    let (mut child, mut group) = start(cmd.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()))?;
 
     // Stdin stays open for permission answers. Closing it after the result lets the CLI exit.
     let mut stdin = child.stdin.take();
@@ -575,6 +711,7 @@ pub async fn run(
     }
 
     let status = child.wait().await?;
+    group.ended();
     match outcome {
         Some(Line::Done) => Ok(blocks),
         Some(Line::Failed(message)) => Err(AppError { message }),
@@ -647,6 +784,132 @@ pub fn build_content(content: &str, images: Option<&str>, documents: Option<&str
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Whether a process is still there.
+    #[cfg(unix)]
+    fn alive(pid: i32) -> bool {
+        // SAFETY: kill takes two integers and touches no memory. Signal 0 only asks.
+        unsafe { kill(pid, 0) == 0 }
+    }
+
+    /// A stand-in for the CLI, started as the CLI is: it starts `started` as a process of its
+    /// own and says that one's pid. With `wait` it then keeps running, as a turn does.
+    #[cfg(unix)]
+    async fn cli_with_a_child(started: &str, wait: &str) -> (Child, Group, i32) {
+        let script = format!("{started} & echo $!; {wait}");
+        let (mut child, group) = start(Command::new("sh").args(["-c", &script]).stdout(Stdio::piped())).unwrap();
+        let mut lines = BufReader::new(child.stdout.take().unwrap()).lines();
+        let started = lines.next_line().await.unwrap().unwrap().parse().unwrap();
+        (child, group, started)
+    }
+
+    /// The id of the process's group.
+    #[cfg(unix)]
+    fn group_of(pid: i32) -> i32 {
+        extern "C" {
+            fn getpgid(pid: i32) -> i32;
+        }
+        // SAFETY: getpgid takes an integer and touches no memory.
+        unsafe { getpgid(pid) }
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_cli_starts_in_a_process_group_of_its_own() {
+        let (child, mut group) = start(Command::new("sleep").arg("60")).unwrap();
+        let pid = child.id().unwrap() as i32;
+
+        assert_eq!(group_of(pid), pid, "a signal to the group would go to this app's own");
+        assert!(GROUPS.lock().unwrap().contains(&(pid as u32)), "a quit would not end it");
+
+        kill_group(pid as u32);
+        group.ended();
+    }
+
+    #[cfg(unix)]
+    async fn gone(pid: i32) -> bool {
+        for _ in 0..200 {
+            if !alive(pid) {
+                return true;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        false
+    }
+
+    /// The real CLI's shell commands: a process in a session, and so a group, of its own.
+    #[cfg(unix)]
+    const DETACHED: &str = r#"perl -MPOSIX -e 'setsid(); exec "sleep", "60"'"#;
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_cli_dropped_mid_turn_takes_what_it_started_with_it() {
+        for started in ["sleep 60", DETACHED] {
+            let (child, group, started_pid) = cli_with_a_child(started, "wait").await;
+            assert!(alive(started_pid));
+            // Not before it has left the group: until then a kill of the group alone ends it.
+            let cli = child.id().unwrap() as i32;
+            while started == DETACHED && group_of(started_pid) == cli {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+
+            drop(group);
+
+            assert!(gone(started_pid).await, "still running: {started}");
+        }
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_cli_that_ended_by_itself_is_not_killed_afterwards() {
+        let (mut child, mut group, started) = cli_with_a_child("sleep 60", "exit").await;
+        let id = child.id().unwrap();
+        finish(&mut child, &mut group).await.unwrap();
+
+        assert_eq!(group.ended(), None);
+        drop(group);
+
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        assert!(alive(started), "a group was killed whose id may be another process's by now");
+        assert!(!GROUPS.lock().unwrap().contains(&id), "a quit would kill it");
+        // SAFETY: as in `alive`. The stand-in's process is this test's to end.
+        unsafe { kill(started, 9) };
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_signal_that_would_end_the_app_alone_is_waited_for() {
+        // SIGHUP, SIGINT and SIGTERM, on every unix.
+        for sent in [1, 2, 15] {
+            let signal = end_signal().unwrap();
+
+            // SAFETY: as in `alive`. The three are caught from the first `end_signal` on.
+            unsafe { kill(std::process::id() as i32, sent) };
+
+            tokio::time::timeout(Duration::from_secs(5), signal).await.unwrap_or_else(|_| panic!("signal {sent} was not noticed"));
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn what_a_cli_started_is_found_however_deep() {
+        // (pid, parent): 2 started 3 and 5, 3 started 4, and 6 is another process's.
+        let parents = [(2, 1), (3, 2), (4, 3), (5, 2), (6, 1)];
+
+        assert_eq!(started_by(2, &parents), [3, 5, 4]);
+        assert_eq!(started_by(4, &parents), [0i32; 0]);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_cli_that_exits_with_an_error_has_not_done_what_it_was_started_for() {
+        let (mut child, mut group) = start(Command::new("sh").args(["-c", "exit 3"])).unwrap();
+
+        let error = finish(&mut child, &mut group).await.unwrap_err();
+
+        assert!(error.message.contains("exit status: 3"), "{}", error.message);
+        assert_eq!(group.ended(), None, "the group is still registered");
+    }
     use serde_json::json;
     use std::ffi::OsStr;
 

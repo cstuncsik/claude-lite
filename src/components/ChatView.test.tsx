@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { render, screen } from '@testing-library/react';
+import { act, render, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import type { Block, Chat } from '../lib/types';
 
@@ -36,6 +36,23 @@ describe('ChatView', () => {
     expect(screen.getByText('Looking.')).toBeInTheDocument();
     expect(screen.getByText('The word is kumquat.')).toBeInTheDocument();
     expect(screen.queryByText('ignored when blocks exist')).not.toBeInTheDocument();
+  });
+
+  it('makes only a web link a link, so that no click reloads the app in the window', () => {
+    const content = `See [the docs](https://example.com/docs "Docs"), [the readme](README.md), [nothing](), [mail](mailto:a@example.com) and [this app](${location.origin}/).`;
+    useChatsStore.setState({
+      currentChat: chat,
+      messages: [{ id: 'm', chat_id: 'c1', role: 'assistant', content, created_at: '' }],
+    });
+
+    render(<ChatView />);
+
+    const links = screen.getAllByRole('link');
+    expect(links.map((link) => link.getAttribute('href'))).toEqual(['https://example.com/docs']);
+    expect(links[0]).toHaveAttribute('title', 'Docs');
+    // What is no link still says where it pointed.
+    const rest = `, the readme (README.md), nothing, mail (mailto:a@example.com) and this app (${location.origin}/).`;
+    expect(screen.getByText((text) => text.endsWith(rest))).toBeInTheDocument();
   });
 
   it('shows stored thinking collapsed, above the answer', () => {
@@ -75,12 +92,13 @@ describe('ChatView', () => {
     expect(screen.queryByText('thinking...')).not.toBeInTheDocument();
   });
 
-  it('stops saying thinking after a failed turn', () => {
+  it('says neither after a failed turn, next to what streamed', () => {
     useChatsStore.setState({ currentChat: chat, isSending: false, streamingChatId: 'c1', streamingBlocks: [{ type: 'thinking', text: 'hm' }] });
 
     render(<ChatView />);
 
-    expect(screen.getByText('typing...')).toBeInTheDocument();
+    expect(screen.getByText('hm')).toBeInTheDocument();
+    expect(screen.queryByText('typing...')).not.toBeInTheDocument();
     expect(screen.queryByText('thinking...')).not.toBeInTheDocument();
   });
 
@@ -140,5 +158,22 @@ describe('ChatView', () => {
 
     expect(screen.queryByText('Read')).not.toBeInTheDocument();
     expect(screen.queryByRole('button', { name: 'Allow' })).not.toBeInTheDocument();
+  });
+
+  it('shows a failed turn\'s error in its own chat only', () => {
+    useChatsStore.setState({ currentChat: { ...chat, id: 'c2' }, turnErrors: { c1: 'boom' } });
+    render(<ChatView />);
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+
+    // Back in the turn's chat, also when nothing had streamed.
+    act(() => useChatsStore.setState({ currentChat: chat }));
+    expect(screen.getByRole('alert')).toHaveTextContent('boom');
+  });
+
+  it('shows a failed turn\'s error next to another error, not in its place', () => {
+    useChatsStore.setState({ currentChat: chat, error: 'no answer sent', turnErrors: { c1: 'boom' } });
+    render(<ChatView />);
+
+    expect(screen.getAllByRole('alert').map((alert) => alert.textContent)).toEqual(['no answer sent', 'boom']);
   });
 });

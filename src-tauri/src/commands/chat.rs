@@ -46,29 +46,55 @@ pub async fn create_chat(
 }
 
 #[tauri::command]
-pub async fn get_chat(state: State<'_, AppState>, chat_id: String) -> Result<Chat> {
+pub async fn get_chat(
+    window: WebviewWindow,
+    state: State<'_, AppState>,
+    chat_id: String,
+) -> Result<Chat> {
+    own_chat(&state, window.label(), &chat_id).await?;
     let chat = db::get_chat(&state.db, &chat_id).await?;
     Ok(chat)
 }
 
 #[tauri::command]
 pub async fn update_chat_title(
+    window: WebviewWindow,
     state: State<'_, AppState>,
     chat_id: String,
     title: String,
 ) -> Result<()> {
+    own_chat(&state, window.label(), &chat_id).await?;
     db::update_chat_title(&state.db, &chat_id, title).await?;
     Ok(())
 }
 
 #[tauri::command]
-pub async fn delete_chat(state: State<'_, AppState>, chat_id: String) -> Result<()> {
-    db::delete_chat(&state.db, &chat_id).await?;
+pub async fn delete_chat(
+    window: WebviewWindow,
+    state: State<'_, AppState>,
+    chat_id: String,
+) -> Result<()> {
+    delete_own_chat(&state, window.label(), &chat_id).await
+}
+
+/// Deletes the window's own chat. One that is already gone is deleted too: that is a second
+/// click on the button, or a list that is behind, and the list drops its row on success.
+async fn delete_own_chat(state: &AppState, window_label: &str, chat_id: &str) -> Result<()> {
+    match own_chat(state, window_label, chat_id).await {
+        Err(e) if e.message == db::CHAT_DELETED => return Ok(()),
+        owned => owned?,
+    };
+    db::delete_chat(&state.db, chat_id).await?;
     Ok(())
 }
 
 #[tauri::command]
-pub async fn list_messages(state: State<'_, AppState>, chat_id: String) -> Result<Vec<Message>> {
+pub async fn list_messages(
+    window: WebviewWindow,
+    state: State<'_, AppState>,
+    chat_id: String,
+) -> Result<Vec<Message>> {
+    own_chat(&state, window.label(), &chat_id).await?;
     let messages = db::list_messages(&state.db, &chat_id).await?;
     Ok(messages)
 }
@@ -100,15 +126,17 @@ fn stored_blocks(blocks: &[engine::Block]) -> Result<Option<String>> {
     Ok(engine::has_more_than_text(blocks).then(|| serde_json::to_string(blocks)).transpose()?)
 }
 
-/// What the engine runs a chat as: the chat's own profile, and only from that profile's window.
-async fn chat_profile(state: &AppState, window_label: &str, chat_id: &str) -> Result<engine::Profile> {
+/// The chat's profile. Refuses a chat of another profile than the window's: the id comes from
+/// the page, and a chat is read, changed and run only from its own profile's window.
+async fn own_chat(state: &AppState, window_label: &str, chat_id: &str) -> Result<String> {
+    let own = windows::profile_of(window_label)?;
     let profile_id = db::chat_profile_id(&state.db, chat_id).await?;
-    if windows::profile_of(window_label)? != profile_id {
+    if own != profile_id {
         return Err(AppError {
             message: "This chat belongs to another profile".to_string(),
         });
     }
-    state.engine_profile(&profile_id).await
+    Ok(profile_id)
 }
 
 /// How often a running turn asks whether its window is still there.
@@ -119,7 +147,7 @@ pub(super) const WINDOW_CHECK: std::time::Duration = std::time::Duration::from_m
 // ponytail: asks every `WINDOW_CHECK` instead of listening for the window's Destroyed event: the runtime
 // drops, without a word, a listener added while the window is closing. A window closed and
 // opened again within that time keeps its turn.
-async fn until_closed<T>(is_open: impl Fn() -> bool, turn: impl Future<Output = Result<T>>) -> Result<T> {
+pub(super) async fn until_closed<T>(is_open: impl Fn() -> bool, turn: impl Future<Output = Result<T>>) -> Result<T> {
     let closed = async {
         while is_open() {
             tokio::time::sleep(WINDOW_CHECK).await;
@@ -136,7 +164,7 @@ async fn until_closed<T>(is_open: impl Fn() -> bool, turn: impl Future<Output = 
 }
 
 /// False once the window is gone: closed by the user, or by a delete of its profile.
-fn is_open(window: &WebviewWindow) -> impl Fn() -> bool + '_ {
+pub(super) fn is_open(window: &WebviewWindow) -> impl Fn() -> bool + '_ {
     || window.app_handle().get_webview_window(window.label()).is_some()
 }
 
@@ -154,7 +182,9 @@ pub async fn send_message(
 ) -> Result<Message> {
     check_effort(effort.as_deref())?;
 
-    let profile = chat_profile(&state, window.label(), &chat_id).await?;
+    let profile_id = own_chat(&state, window.label(), &chat_id).await?;
+    let profile = state.engine_profile(&profile_id).await?;
+    let _running = state.run_as(&profile_id);
 
     // A chat with a folder gets tools, and works in that folder.
     let chat = db::get_chat(&state.db, &chat_id).await?;
@@ -176,6 +206,7 @@ pub async fn send_message(
 
     // Get settings
     let mut settings = if let Some(pid) = &project_id {
+        super::projects::own_project(&state, window.label(), pid).await?;
         let project = db::get_project(&state.db, pid).await?;
         serde_json::from_str(&project.settings_json)?
     } else {
@@ -210,7 +241,7 @@ pub async fn send_message(
     );
 
     // Stream response from Claude
-    state.answers.lock().unwrap().insert(chat_id.clone(), answer);
+    state.answers.lock().unwrap().insert(chat_id.clone(), (profile_id.clone(), answer));
     let result = loop {
         let turn = engine::run(
             &profile,
@@ -249,13 +280,25 @@ pub async fn send_message(
 /// The user's Allow or Deny for a permission prompt of the chat's running turn.
 #[tauri::command]
 pub fn answer_permission(
+    window: WebviewWindow,
     state: State<'_, AppState>,
     chat_id: String,
     request_id: String,
     allow: bool,
 ) -> Result<()> {
+    answer(&state, window.label(), &chat_id, request_id, allow)
+}
+
+/// Hands the answer to the chat's running turn, from a window of the turn's profile only. The
+/// turn says whose it is, not the stored chat: that can be gone by now, deleted with its
+/// project while the prompt is still on screen.
+fn answer(state: &AppState, window_label: &str, chat_id: &str, request_id: String, allow: bool) -> Result<()> {
+    let own = windows::profile_of(window_label)?;
     let waiting = state.answers.lock().unwrap();
-    let sent = waiting.get(&chat_id).map(|answer| answer.send((request_id, allow)));
+    let sent = waiting
+        .get(chat_id)
+        .filter(|(profile_id, _)| *profile_id == own)
+        .map(|(_, answer)| answer.send((request_id, allow)));
     match sent {
         Some(Ok(())) => Ok(()),
         _ => Err(AppError {
@@ -266,10 +309,12 @@ pub fn answer_permission(
 
 #[tauri::command]
 pub async fn set_chat_permission_mode(
+    window: WebviewWindow,
     state: State<'_, AppState>,
     chat_id: String,
     mode: String,
 ) -> Result<()> {
+    own_chat(&state, window.label(), &chat_id).await?;
     if !engine::PERMISSION_MODES.contains(&mode.as_str()) {
         return Err(AppError {
             message: format!("Unknown permission mode: {mode}"),
@@ -292,7 +337,9 @@ pub async fn generate_title(
         user_message,
         assistant_response.chars().take(500).collect::<String>() // Limit assistant response length
     );
-    let profile = chat_profile(&state, window.label(), &chat_id).await?;
+    let profile_id = own_chat(&state, window.label(), &chat_id).await?;
+    let profile = state.engine_profile(&profile_id).await?;
+    let _running = state.run_as(&profile_id);
     let content = MessageContent::Text(prompt);
     let turn = engine::run(&profile, &Session::Ephemeral, "haiku", None, None, &content, None, |_| {});
     let title = until_closed(is_open(&window), turn).await?;
@@ -380,39 +427,72 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_permission_answer_reaches_the_turn_from_its_own_profiles_window_only() {
+        let (state, _temp) = crate::testing::state().await;
+        let (to_turn, mut answers) = mpsc::unbounded_channel();
+        // No chat "c1" is stored: it went with its project, and its prompt is still on screen.
+        state.answers.lock().unwrap().insert("c1".to_string(), ("p1".to_string(), to_turn));
+
+        answer(&state, "profile-p1", "c1", "r1".to_string(), true).unwrap();
+        assert_eq!(answers.try_recv().unwrap(), ("r1".to_string(), true));
+
+        for (window, chat) in [("profile-p2", "c1"), ("profile-p1", "c2")] {
+            let message = answer(&state, window, chat, "r2".to_string(), true).unwrap_err().message;
+            assert_eq!(message, "This chat is not waiting for a permission answer");
+        }
+        let message = answer(&state, "main", "c1", "r2".to_string(), true).unwrap_err().message;
+        assert_eq!(message, "This window does not belong to a profile");
+        assert!(answers.try_recv().is_err(), "an answer from another window reached the turn");
+    }
+
+    #[tokio::test]
     async fn a_chat_runs_only_as_its_own_profile_in_its_own_window() {
-        let temp = std::env::temp_dir().join(format!("claude-lite-test-{}", uuid::Uuid::new_v4()));
-        let pool = db::init_db(temp.join("claude.db")).await.unwrap();
+        let (state, temp) = crate::testing::state().await;
+        let pool = &state.db;
         // Subscription profiles: nothing here reads the keychain.
         let home = db::list_profiles(&pool).await.unwrap().remove(0).id;
         let work = db::create_profile(&pool, "Work", "subscription").await.unwrap().id;
         let chat_h = db::create_chat(&pool, &home, None).await.unwrap().id;
         let chat_w = db::create_chat(&pool, &work, None).await.unwrap().id;
-        let state = AppState {
-            db: pool,
-            profiles_dir: temp.join("profiles"),
-            answers: Default::default(),
-            deleting: Default::default(),
-        };
         let (home_window, work_window) = (windows::label(&home), windows::label(&work));
 
-        let profile = chat_profile(&state, &home_window, &chat_h).await.ok().unwrap();
-        assert_eq!(profile.config_dir, temp.join("profiles").join(&home));
+        assert_eq!(own_chat(&state, &home_window, &chat_h).await.unwrap(), home);
+        assert_eq!(own_chat(&state, &work_window, &chat_w).await.unwrap(), work);
+        // What a turn then runs as. `engine::Profile` has no Debug, on purpose: it can hold a key.
+        let profile = state.engine_profile(&work).await.ok().unwrap();
+        assert_eq!(profile.config_dir, temp.join("profiles").join(&work));
         assert!(profile.api_key.is_none());
 
-        // `engine::Profile` has no Debug, on purpose: it can hold an API key.
         for (window, chat) in [(&work_window, &chat_h), (&home_window, &chat_w)] {
-            let message = chat_profile(&state, window, chat).await.err().unwrap().message;
+            let message = own_chat(&state, window, chat).await.unwrap_err().message;
             assert_eq!(message, "This chat belongs to another profile");
         }
-        let profile = chat_profile(&state, &work_window, &chat_w).await.ok().unwrap();
-        assert_eq!(profile.config_dir, temp.join("profiles").join(&work));
-        let message = chat_profile(&state, "main", &chat_h).await.err().unwrap().message;
+        let message = own_chat(&state, "main", &chat_h).await.unwrap_err().message;
         assert_eq!(message, "This window does not belong to a profile");
-        assert!(chat_profile(&state, &home_window, "nope").await.is_err());
+        assert!(own_chat(&state, &home_window, "nope").await.is_err());
+    }
 
-        state.db.close().await;
-        std::fs::remove_dir_all(temp).ok();
+    #[tokio::test]
+    async fn a_chat_that_is_already_gone_is_deleted() {
+        let (state, _temp) = crate::testing::state().await;
+        let home = db::list_profiles(&state.db).await.unwrap().remove(0).id;
+        let work = db::create_profile(&state.db, "Work", "subscription").await.unwrap().id;
+        let chat = db::create_chat(&state.db, &work, None).await.unwrap().id;
+        let (home_window, work_window) = (windows::label(&home), windows::label(&work));
+
+        // Not from another profile's window, nor from one without a profile.
+        let message = delete_own_chat(&state, &home_window, &chat).await.unwrap_err().message;
+        assert_eq!(message, "This chat belongs to another profile");
+        assert!(delete_own_chat(&state, "main", &chat).await.is_err());
+        assert_eq!(db::list_chats(&state.db, &work, None).await.unwrap().len(), 1);
+
+        delete_own_chat(&state, &work_window, &chat).await.unwrap();
+        assert!(db::list_chats(&state.db, &work, None).await.unwrap().is_empty());
+        // A second click on the button, or a list that is behind.
+        delete_own_chat(&state, &work_window, &chat).await.unwrap();
+        // Still not from a window without a profile.
+        let message = delete_own_chat(&state, "main", &chat).await.unwrap_err().message;
+        assert_eq!(message, "This window does not belong to a profile");
     }
 
     #[test]

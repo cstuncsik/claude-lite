@@ -62,14 +62,14 @@ describe('tauri IPC wrappers', () => {
     });
   });
 
-  it('getMcpConfig() asks for the profile\'s MCP config', () => {
-    getMcpConfig('p');
-    expect(invokeMock).toHaveBeenCalledWith('get_mcp_config', { profileId: 'p' });
+  it('getMcpConfig() asks for the MCP config of the window\'s profile, with no id', () => {
+    getMcpConfig();
+    expect(invokeMock).toHaveBeenCalledWith('get_mcp_config');
   });
 
-  it('saveMcpConfig() sends the text for the profile', () => {
-    saveMcpConfig('p', '{"mcpServers":{}}');
-    expect(invokeMock).toHaveBeenCalledWith('save_mcp_config', { profileId: 'p', config: '{"mcpServers":{}}' });
+  it('saveMcpConfig() sends the text and no profile id', () => {
+    saveMcpConfig('{"mcpServers":{}}');
+    expect(invokeMock).toHaveBeenCalledWith('save_mcp_config', { config: '{"mcpServers":{}}' });
   });
 
   it('openProfile() asks for that profile\'s window', () => {

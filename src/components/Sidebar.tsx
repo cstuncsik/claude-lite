@@ -2,7 +2,7 @@ import { useEffect, useState, memo } from 'react';
 import { useProjectsStore } from '../store/projects';
 import { useChatsStore } from '../store/chats';
 import ChatHistory from './ChatHistory';
-import ProfileSwitcher from './ProfileSwitcher';
+import ProfilePanel from './ProfilePanel';
 import type { Chat } from '../lib/types';
 import { projectFolder } from '../lib/utils';
 
@@ -103,7 +103,7 @@ export default function Sidebar() {
         <p className="text-xs text-teal-400 mt-1">AI Chat Client</p>
       </div>
 
-      <ProfileSwitcher />
+      <ProfilePanel />
 
       {/* New Chat Button */}
       <div className="p-4">
