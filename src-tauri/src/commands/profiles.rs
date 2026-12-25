@@ -105,7 +105,7 @@ pub async fn delete_profile(
     tokio::time::sleep(super::chat::WINDOW_CHECK * 3).await;
     // Only a profile's own window offers the delete, and it is gone by now: nothing else would
     // show a failure.
-    // With the name: the dialog lands on another profile's window.
+    // With the name: the dialog is on no window, and this profile's is closed by now.
     remove_profile(&state, &profile).await.inspect_err(|e| {
         windows::report(&app, &format!("Could not delete profile \"{}\": {}", profile.name, e.message), false)
     })?;

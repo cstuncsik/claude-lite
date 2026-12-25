@@ -21,8 +21,8 @@ tauri-build = { version = "2", features = [] }
 tauri = { version = "2", features = [] }
 tauri-plugin-opener = "2"
 tauri-plugin-dialog = "2"
-# Pinned: the last release that builds with tauri 2.8, which the npm packages are on. Later ones
-# no longer block a runtime worker in their listener, which windows::second_launch works around.
+# Pinned: the last release that builds with tauri 2.8, which the npm packages are on. Its listener
+# blocks a runtime worker, which windows::second_launch works around. 2.4.3 is the first that does not.
 tauri-plugin-single-instance = "=2.3.6"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"

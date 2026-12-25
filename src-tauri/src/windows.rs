@@ -68,34 +68,18 @@ pub async fn close<R: Runtime>(
     Ok(window.destroy()?)
 }
 
-/// Shows an error that no open window asked for, as a dialog and on stderr: on a window brought
-/// to the front when one is on screen, alone otherwise. With `exit` the app quits when the dialog
-/// is dismissed, unless a window has opened by then.
+/// Shows an error that no open window asked for, as a dialog and on stderr. With `exit` the app
+/// quits when the dialog is dismissed, unless a window has opened by then.
 pub fn report<R: Runtime>(app: &AppHandle<R>, message: &str, exit: bool) {
     eprintln!("{message}");
-    let (handle, message) = (app.clone(), message.to_string());
-    // On the main thread, in one go: the handle `parent` takes is a bare pointer, good only while
-    // the window lives, and windows are destroyed on this thread.
-    let _ = app.run_on_main_thread(move || {
-        let mut dialog = handle.dialog().message(message).kind(MessageDialogKind::Error);
-        // On a window that is on screen, the focused one first. Without a parent the alert is a
-        // system one that belongs to no app, but it shows over whatever is in front: a sheet on a
-        // minimized window was seen to open behind the app in front.
-        let on_screen = |window: &tauri::WebviewWindow<R>| {
-            window.is_visible().unwrap_or(false) && !window.is_minimized().unwrap_or(true)
-        };
-        let windows = handle.webview_windows().into_values().filter(on_screen);
-        if let Some(window) = windows.max_by_key(|window| window.is_focused().unwrap_or(false)) {
-            // To the front: a second launch can fail while another app is in front.
-            let _ = window.set_focus();
-            dialog = dialog.parent(&window);
+    let handle = app.clone();
+    // On no window: on macOS the alert is then a system one, seen in front of whatever app is in
+    // front, so no window has to come forward for it. It stays up if the app quits first.
+    app.dialog().message(message).kind(MessageDialogKind::Error).show(move |_| {
+        if exit && handle.webview_windows().is_empty() {
+            // Not `handle.exit(1)`: under `Builder::run` its code is dropped and the app exits 0.
+            std::process::exit(1);
         }
-        dialog.show(move |_| {
-            if exit && handle.webview_windows().is_empty() {
-                // Not `handle.exit(1)`: under `Builder::run` its code is dropped and the app exits 0.
-                std::process::exit(1);
-            }
-        });
     });
 }
 
@@ -150,7 +134,8 @@ pub fn second_launch<R: Runtime>(app: &AppHandle<R>, args: Vec<String>) {
     std::thread::spawn(move || {
         tauri::async_runtime::block_on(async {
             if let Err(e) = open_for_args(&app, &args).await {
-                report(&app, &e.message, false);
+                // With what failed: nothing on screen says a launch was tried.
+                report(&app, &format!("Could not open the window: {}", e.message), false);
             }
         })
     });
