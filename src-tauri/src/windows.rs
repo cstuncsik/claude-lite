@@ -5,8 +5,9 @@ use crate::db::models::Profile;
 use crate::error::{AppError, Result};
 use crate::state::AppState;
 use sqlx::SqlitePool;
-use tauri::{AppHandle, Manager, Runtime, WebviewUrl, WebviewWindowBuilder};
+use tauri::{AppHandle, Manager, Runtime, Url, WebviewUrl, WebviewWindow, WebviewWindowBuilder};
 use tauri_plugin_dialog::{DialogExt, MessageDialogKind};
+use tauri_plugin_opener::OpenerExt;
 
 // Also in capabilities/default.json ("profile-*"): a window outside it may not listen to events.
 const PREFIX: &str = "profile-";
@@ -29,6 +30,42 @@ fn title(profile_name: &str) -> String {
     format!("{profile_name} - claude-lite")
 }
 
+/// Whether a window may load the page: only the app's own. `dev_url` is where the dev server
+/// serves it.
+fn is_app_url(url: &Url, dev_url: Option<&Url>) -> bool {
+    match (url.scheme(), url.host_str()) {
+        // The built app's pages: the first on macOS and Linux, the second on Windows.
+        ("tauri", Some("localhost")) | ("http" | "https", Some("tauri.localhost")) => true,
+        _ => dev_url.is_some_and(|dev_url| url.origin() == dev_url.origin()),
+    }
+}
+
+/// How far a new window opens from the one before it, down and to the right.
+const STEP: f64 = 28.0;
+
+/// A place for a new window: a step from `front`, and on from there while a window is already
+/// at that place.
+// ponytail: after enough windows this runs off the screen. Wrap around if anyone opens that many.
+fn free_place(front: (f64, f64), taken: &[(f64, f64)]) -> (f64, f64) {
+    let mut place = (front.0 + STEP, front.1 + STEP);
+    while taken.iter().any(|at| (at.0 - place.0).abs() < 1.0 && (at.1 - place.1).abs() < 1.0) {
+        place = (place.0 + STEP, place.1 + STEP);
+    }
+    place
+}
+
+/// Where the next window opens, so it is not exactly on top of another. None for the first one.
+fn next_place<R: Runtime>(app: &AppHandle<R>) -> Option<(f64, f64)> {
+    let place = |window: &WebviewWindow<R>| {
+        let at = window.outer_position().ok()?.to_logical::<f64>(window.scale_factor().ok()?);
+        Some((at.x, at.y))
+    };
+    let windows: Vec<_> = app.webview_windows().into_values().collect();
+    let front = windows.iter().find(|window| window.is_focused().unwrap_or(false)).or(windows.first())?;
+    let taken: Vec<_> = windows.iter().filter_map(place).collect();
+    Some(free_place(place(front)?, &taken))
+}
+
 /// Opens the profile's window, or brings the one it already has to the front. The caller holds
 /// `AppState::deleting`, so the profile is not on its way out.
 pub async fn open<R: Runtime>(
@@ -42,10 +79,26 @@ pub async fn open<R: Runtime>(
         window.unminimize()?;
         window.set_focus()?;
     } else {
-        WebviewWindowBuilder::new(app, label, WebviewUrl::default())
+        let handle = app.clone();
+        let dev_url = app.config().build.dev_url.clone().filter(|_| tauri::is_dev());
+        let mut window = WebviewWindowBuilder::new(app, label, WebviewUrl::default())
             .title(title(&profile.name))
             .inner_size(800.0, 600.0)
-            .build()?;
+            .on_navigation(move |url| {
+                if is_app_url(url, dev_url.as_ref()) {
+                    return true;
+                }
+                // A link in an answer goes to the browser. Followed here, its page would take
+                // the app's place in the window.
+                if matches!(url.scheme(), "http" | "https") {
+                    let _ = handle.opener().open_url(url.as_str(), None::<&str>);
+                }
+                false
+            });
+        if let Some((x, y)) = next_place(app) {
+            window = window.position(x, y);
+        }
+        window.build()?;
     }
     Ok(())
 }
@@ -144,6 +197,40 @@ pub fn second_launch<R: Runtime>(app: &AppHandle<R>, args: Vec<String>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_window_loads_only_the_apps_own_pages() {
+        let url = |text: &str| Url::parse(text).unwrap();
+        let dev = url("http://localhost:1420/");
+        for own in ["tauri://localhost/", "tauri://localhost/index.html", "http://tauri.localhost/", "https://tauri.localhost/x"] {
+            assert!(is_app_url(&url(own), None), "{own}");
+        }
+        assert!(is_app_url(&url("http://localhost:1420/src/main.tsx"), Some(&dev)));
+        for other in [
+            "https://example.com/",
+            "http://localhost:1420/",
+            "http://localhost:3000/",
+            "tauri://example.com/",
+            "https://tauri.localhost.example.com/",
+            "file:///etc/passwd",
+            "javascript:alert(1)",
+            "data:text/html,x",
+        ] {
+            assert!(!is_app_url(&url(other), None), "{other}");
+        }
+        assert!(!is_app_url(&url("http://localhost:3000/"), Some(&dev)));
+        assert!(!is_app_url(&url("https://localhost:1420/"), Some(&dev)));
+    }
+
+    #[test]
+    fn a_new_window_opens_a_step_from_the_one_in_front_and_on_no_other() {
+        assert_eq!(free_place((100.0, 50.0), &[(100.0, 50.0)]), (128.0, 78.0));
+        // Two were opened from the same window: the second goes a step further.
+        let taken = [(100.0, 50.0), (128.0, 78.0), (156.2, 106.4)];
+        assert_eq!(free_place((100.0, 50.0), &taken), (184.0, 134.0));
+        // A window that is only near is no reason to move on.
+        assert_eq!(free_place((100.0, 50.0), &[(128.0, 90.0)]), (128.0, 78.0));
+    }
 
     fn args(args: &[&str]) -> Vec<String> {
         args.iter().map(|arg| arg.to_string()).collect()
