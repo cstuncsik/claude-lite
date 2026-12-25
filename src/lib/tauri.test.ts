@@ -5,8 +5,11 @@ import type { StreamChunk } from './types';
 
 vi.mock('@tauri-apps/api/core', () => ({ invoke: vi.fn() }));
 vi.mock('@tauri-apps/api/event', () => ({ listen: vi.fn() }));
+vi.mock('@tauri-apps/api/webviewWindow', () => ({
+  getCurrentWebviewWindow: () => ({ label: 'profile-home' }),
+}));
 
-import { listChats, createChat, sendMessage, onStreamChunk, getMcpConfig, saveMcpConfig } from './tauri';
+import { listChats, createChat, sendMessage, onStreamChunk, getMcpConfig, saveMcpConfig, openProfile, generateTitle, onProfilesChanged } from './tauri';
 
 const invokeMock = vi.mocked(invoke);
 const listenMock = vi.mocked(listen);
@@ -69,11 +72,38 @@ describe('tauri IPC wrappers', () => {
     expect(invokeMock).toHaveBeenCalledWith('save_mcp_config', { profileId: 'p', config: '{"mcpServers":{}}' });
   });
 
-  it('onStreamChunk delivers the event payload to the callback', () => {
-    const cb = vi.fn();
-    onStreamChunk(cb);
+  it('openProfile() asks for that profile\'s window', () => {
+    openProfile('p');
+    expect(invokeMock).toHaveBeenCalledWith('open_profile', { profileId: 'p' });
+  });
 
-    expect(listenMock).toHaveBeenCalledWith('stream_chunk', expect.any(Function));
+  it('generateTitle() names the chat the title is for', () => {
+    generateTitle('chat-1', 'hello', 'hey');
+    expect(invokeMock).toHaveBeenCalledWith('generate_title', {
+      chatId: 'chat-1',
+      userMessage: 'hello',
+      assistantResponse: 'hey',
+    });
+  });
+
+  it('onProfilesChanged listens in every window', () => {
+    const cb = vi.fn();
+    onProfilesChanged(cb);
+
+    // No target: the event is for all windows.
+    expect(listenMock).toHaveBeenCalledWith('profiles_changed', cb);
+  });
+
+  it('onStreamChunk listens only for chunks sent to this window', async () => {
+    await onStreamChunk(vi.fn());
+
+    expect(listenMock).toHaveBeenCalledWith('stream_chunk', expect.any(Function), { target: 'profile-home' });
+  });
+
+  it('onStreamChunk delivers the event payload to the callback', async () => {
+    const cb = vi.fn();
+    await onStreamChunk(cb);
+
     const handler = listenMock.mock.calls[0][1] as (e: { payload: StreamChunk }) => void;
     const chunk: StreamChunk = { chat_id: 'chat-1', kind: 'text', delta: 'hello' };
     handler({ payload: chunk });

@@ -113,13 +113,16 @@ pub async fn get_profile(pool: &SqlitePool, profile_id: &str) -> Result<Profile>
     Ok(profile)
 }
 
-/// The profile the app was last switched to, which is the one to open with.
-pub async fn last_used_profile_id(pool: &SqlitePool) -> Result<String> {
-    let id = sqlx::query_scalar("SELECT id FROM profiles ORDER BY last_used_at DESC LIMIT 1")
-        .fetch_one(pool)
-        .await?;
+/// The profile to open with: the one whose window was opened last. `except` leaves one out.
+pub async fn last_used_profile(pool: &SqlitePool, except: Option<&str>) -> Result<Option<Profile>> {
+    let profile = sqlx::query_as::<_, Profile>(
+        "SELECT id, name, auth_kind, created_at FROM profiles WHERE id IS NOT ? ORDER BY last_used_at DESC LIMIT 1",
+    )
+    .bind(except)
+    .fetch_optional(pool)
+    .await?;
 
-    Ok(id)
+    Ok(profile)
 }
 
 pub async fn touch_profile(pool: &SqlitePool, profile_id: &str) -> Result<()> {
@@ -232,8 +235,15 @@ pub async fn create_chat(
     // The chat keeps the folder its project has now, whatever the project is pointed at later.
     let cwd = match &project_id {
         Some(pid) => {
-            let project = get_project(pool, pid).await?;
-            serde_json::from_str::<ProjectSettings>(&project.settings_json)?.folder
+            // Not found for another profile's project: a chat never lands in one.
+            let settings_json: String = sqlx::query_scalar(
+                "SELECT settings_json FROM projects WHERE id = ? AND profile_id = ?",
+            )
+            .bind(pid)
+            .bind(profile_id)
+            .fetch_one(pool)
+            .await?;
+            serde_json::from_str::<ProjectSettings>(&settings_json)?.folder
         }
         None => None,
     };
@@ -269,9 +279,10 @@ pub async fn list_chats(
 ) -> Result<Vec<Chat>> {
     let chats = if let Some(pid) = project_id {
         sqlx::query_as::<_, Chat>(
-            "SELECT id, project_id, title, cwd, permission_mode, created_at, updated_at FROM chats WHERE project_id = ? ORDER BY updated_at DESC",
+            "SELECT id, project_id, title, cwd, permission_mode, created_at, updated_at FROM chats WHERE project_id = ? AND profile_id = ? ORDER BY updated_at DESC",
         )
         .bind(pid)
+        .bind(profile_id)
         .fetch_all(pool)
         .await?
     } else {
@@ -410,13 +421,23 @@ mod tests {
         assert_eq!(list_projects(&pool, &work).await.unwrap().len(), 1);
         assert_eq!(chat_profile_id(&pool, &work_chat.id).await.unwrap(), work);
 
+        // A project's chats are listed and created only under the project's own profile.
+        let in_project = Some(work_project.id.clone());
+        assert_eq!(ids(list_chats(&pool, &work, in_project.clone()).await.unwrap()), [work_chat.id.clone()]);
+        assert!(list_chats(&pool, home, in_project.clone()).await.unwrap().is_empty());
+        assert!(create_chat(&pool, home, in_project).await.is_err());
+
         touch_profile(&pool, &work).await.unwrap();
-        assert_eq!(last_used_profile_id(&pool).await.unwrap(), work);
+        assert_eq!(last_used_profile(&pool, None).await.unwrap().unwrap().id, work);
+        touch_profile(&pool, home).await.unwrap();
+        assert_eq!(&last_used_profile(&pool, None).await.unwrap().unwrap().id, home);
+        assert_eq!(last_used_profile(&pool, Some(home)).await.unwrap().unwrap().id, work);
         assert!(touch_profile(&pool, "nope").await.is_err());
 
         delete_profile(&pool, &work).await.unwrap();
         assert!(get_chat(&pool, &work_chat.id).await.is_err(), "chats go with their profile");
         assert!(get_chat(&pool, &home_chat.id).await.is_ok());
+        assert!(last_used_profile(&pool, Some(home)).await.unwrap().is_none(), "the only profile has no other");
 
         // Opening the same database again must not migrate twice or add a second default.
         pool.close().await;

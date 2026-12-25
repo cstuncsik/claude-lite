@@ -2,8 +2,9 @@ use crate::db;
 use crate::db::models::{Project, ProjectSettings};
 use crate::error::{AppError, Result};
 use crate::state::AppState;
+use crate::windows;
 use std::path::Path;
-use tauri::{AppHandle, State};
+use tauri::{AppHandle, State, WebviewWindow};
 use tauri_plugin_dialog::DialogExt;
 
 /// Refuses a folder that holds the app's own data, or sits inside it. A chat's tools read their
@@ -28,14 +29,23 @@ pub fn check_folder(folder: &Path, data_dir: &Path) -> Result<()> {
 }
 
 #[tauri::command]
-pub async fn list_projects(state: State<'_, AppState>) -> Result<Vec<Project>> {
-    let projects = db::list_projects(&state.db, &state.active()).await?;
+pub async fn list_projects(
+    window: WebviewWindow,
+    state: State<'_, AppState>,
+) -> Result<Vec<Project>> {
+    let profile_id = windows::profile_of(window.label())?;
+    let projects = db::list_projects(&state.db, &profile_id).await?;
     Ok(projects)
 }
 
 #[tauri::command]
-pub async fn create_project(state: State<'_, AppState>, name: String) -> Result<Project> {
-    let project = db::create_project(&state.db, &state.active(), name).await?;
+pub async fn create_project(
+    window: WebviewWindow,
+    state: State<'_, AppState>,
+    name: String,
+) -> Result<Project> {
+    let profile_id = windows::profile_of(window.label())?;
+    let project = db::create_project(&state.db, &profile_id, name).await?;
     Ok(project)
 }
 

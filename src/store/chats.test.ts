@@ -259,7 +259,7 @@ describe('useChatsStore', () => {
 
     await useChatsStore.getState().sendMessage('hello');
 
-    expect(api.generateTitle).toHaveBeenCalledWith('hello', 'hey');
+    expect(api.generateTitle).toHaveBeenCalledWith('c1', 'hello', 'hey');
     expect(api.updateChatTitle).toHaveBeenCalledWith('c1', 'Greeting');
     expect(useChatsStore.getState().chats[0].title).toBe('Greeting');
   });

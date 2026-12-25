@@ -42,8 +42,11 @@ A lightweight desktop client for Claude AI with local data persistence.
 
 ## Profiles
 
-A profile is a persona: its own account, projects and chats. Pick one from the dropdown at the
-top of the sidebar, or add one with the "+" next to it. Each profile signs in one of two ways:
+A profile is a persona: its own account, projects and chats. Each profile has its own window,
+named in the window title and at the top of the sidebar. To work in another profile, pick it in
+the dropdown below the name and click "Open window": its window opens, or comes to the front if
+it is already open. Add a profile with the "+": it opens in its own window. Each profile signs
+in one of two ways:
 
 - **Claude subscription**: click "Log in" and finish in the browser. The login is stored by the
   `claude` CLI, in that profile's own config directory.
@@ -51,13 +54,20 @@ top of the sidebar, or add one with the "+" next to it. Each profile signs in on
 
 The app starts with one profile, "Default" (subscription). Credentials exported in your shell,
 such as `ANTHROPIC_API_KEY`, are ignored: a profile only uses its own. Deleting a profile
-deletes its chats, its key or login, and its config directory.
+closes its window and deletes its chats, its key or login, and its config directory. Closing a
+window stops the answer it is still waiting for.
+
+A plain start opens the profile used last. `--profile <name>` opens that profile's window
+instead; a name that matches no profile is an error, never another profile. Starting the app
+again while it runs opens or focuses the window in the running app. On macOS run the binary
+inside the bundle for this (`claude-lite.app/Contents/MacOS/claude-lite --profile Work`):
+`open -a` does not pass arguments to an app that is already running.
 
 Subscription login is for your own use on your own machine.
 
 ## MCP servers
 
-Each profile has its own list of MCP servers. Click "MCP servers" under the profile dropdown,
+Each profile has its own list of MCP servers. Click "MCP servers" under the profile name,
 edit the JSON and save. It is the standard shape:
 
 ```json

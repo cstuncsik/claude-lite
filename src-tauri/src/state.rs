@@ -11,10 +11,12 @@ pub struct AppState {
     pub db: SqlitePool,
     /// Each profile's CLI config dir is `profiles_dir/<profile id>`.
     pub profiles_dir: PathBuf,
-    /// Id of the profile the window is showing. Lists and new chats are scoped to it.
-    pub active: Mutex<String>,
     /// Chat id -> where to send the user's answer to a permission prompt, while its turn runs.
     pub answers: Mutex<HashMap<String, mpsc::UnboundedSender<(String, bool)>>>,
+    /// Held for a whole profile delete, so two deletes cannot each count on the other's profile
+    /// being the one that remains, and while a window opens, so none opens on a profile that is
+    /// being deleted.
+    pub deleting: tokio::sync::Mutex<()>,
 }
 
 /// Where an API key profile's key lives in the OS keychain.
@@ -24,10 +26,6 @@ pub fn api_key_entry(profile_id: &str) -> Result<keyring::Entry> {
 }
 
 impl AppState {
-    pub fn active(&self) -> String {
-        self.active.lock().unwrap().clone()
-    }
-
     /// The app data dir: the database and every profile's config dir.
     pub fn data_dir(&self) -> &Path {
         self.profiles_dir.parent().expect("profiles_dir is <app data dir>/profiles")

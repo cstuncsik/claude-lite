@@ -3,14 +3,16 @@ mod db;
 mod engine;
 mod error;
 mod state;
+mod windows;
 
 use state::AppState;
-use std::sync::Mutex;
 use tauri::Manager;
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
+        // First, so a second launch hands its arguments over before anything else starts.
+        .plugin(tauri_plugin_single_instance::init(|app, args, _cwd| windows::second_launch(app, args)))
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_dialog::init())
         .setup(|app| {
@@ -26,15 +28,16 @@ pub fn run() {
             tauri::async_runtime::block_on(async move {
                 let pool = db::init_db(db_path.clone()).await
                     .unwrap_or_else(|e| panic!("Failed to initialize database at {:?}: {}", db_path, e));
-                let active = db::last_used_profile_id(&pool)
-                    .await
-                    .expect("init_db leaves at least one profile");
                 app_handle.manage(AppState {
                     db: pool,
                     profiles_dir: app_dir.join("profiles"),
-                    active: Mutex::new(active),
                     answers: Default::default(),
+                    deleting: Default::default(),
                 });
+                let args: Vec<String> = std::env::args().collect();
+                if let Err(e) = windows::open_for_args(&app_handle, &args).await {
+                    windows::report(&app_handle, &e.message, true);
+                }
             });
 
             Ok(())
@@ -43,7 +46,7 @@ pub fn run() {
             commands::list_profiles,
             commands::active_profile,
             commands::create_profile,
-            commands::select_profile,
+            commands::open_profile,
             commands::set_profile_api_key,
             commands::delete_profile,
             commands::profile_status,

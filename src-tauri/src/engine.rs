@@ -142,6 +142,7 @@ pub async fn logout(profile: &Profile) -> Result<()> {
     command(profile, None)?
         .args(["auth", "logout"])
         .stdin(Stdio::null())
+        .kill_on_drop(true)
         .output()
         .await
         .map_err(start_error)?;

@@ -3,8 +3,10 @@ use crate::db::models::{Chat, Message, ProjectSettings};
 use crate::engine::{self, build_content, MessageContent, Session, Tools};
 use crate::error::{AppError, Result};
 use crate::state::AppState;
+use crate::windows;
+use std::future::Future;
 use std::path::PathBuf;
-use tauri::{AppHandle, Emitter, State};
+use tauri::{Emitter, Manager, Runtime, State, WebviewWindow};
 use tokio::sync::mpsc;
 
 #[derive(Clone, serde::Serialize)]
@@ -14,21 +16,32 @@ struct StreamChunk<'a> {
     event: &'a engine::Event,
 }
 
+/// Addresses a turn's event to the chat's window: text, tool inputs and permission prompts
+/// belong to one profile. Other windows are kept out because the frontend listens with that
+/// target (`onStreamChunk`).
+fn emit_chunk<R: Runtime>(window: &WebviewWindow<R>, chat_id: &str, event: &engine::Event) {
+    let _ = window.emit_to(window.label(), "stream_chunk", StreamChunk { chat_id, event });
+}
+
 #[tauri::command]
 pub async fn list_chats(
+    window: WebviewWindow,
     state: State<'_, AppState>,
     project_id: Option<String>,
 ) -> Result<Vec<Chat>> {
-    let chats = db::list_chats(&state.db, &state.active(), project_id).await?;
+    let profile_id = windows::profile_of(window.label())?;
+    let chats = db::list_chats(&state.db, &profile_id, project_id).await?;
     Ok(chats)
 }
 
 #[tauri::command]
 pub async fn create_chat(
+    window: WebviewWindow,
     state: State<'_, AppState>,
     project_id: Option<String>,
 ) -> Result<Chat> {
-    let chat = db::create_chat(&state.db, &state.active(), project_id).await?;
+    let profile_id = windows::profile_of(window.label())?;
+    let chat = db::create_chat(&state.db, &profile_id, project_id).await?;
     Ok(chat)
 }
 
@@ -87,9 +100,49 @@ fn stored_blocks(blocks: &[engine::Block]) -> Result<Option<String>> {
     Ok(engine::has_more_than_text(blocks).then(|| serde_json::to_string(blocks)).transpose()?)
 }
 
+/// What the engine runs a chat as: the chat's own profile, and only from that profile's window.
+async fn chat_profile(state: &AppState, window_label: &str, chat_id: &str) -> Result<engine::Profile> {
+    let profile_id = db::chat_profile_id(&state.db, chat_id).await?;
+    if windows::profile_of(window_label)? != profile_id {
+        return Err(AppError {
+            message: "This chat belongs to another profile".to_string(),
+        });
+    }
+    state.engine_profile(&profile_id).await
+}
+
+/// How often a running turn asks whether its window is still there.
+pub(super) const WINDOW_CHECK: std::time::Duration = std::time::Duration::from_millis(100);
+
+/// Runs a turn until it is done or its window is gone, whichever comes first. A turn that is
+/// dropped takes its CLI process with it.
+// ponytail: asks every `WINDOW_CHECK` instead of listening for the window's Destroyed event: the runtime
+// drops, without a word, a listener added while the window is closing. A window closed and
+// opened again within that time keeps its turn.
+async fn until_closed<T>(is_open: impl Fn() -> bool, turn: impl Future<Output = Result<T>>) -> Result<T> {
+    let closed = async {
+        while is_open() {
+            tokio::time::sleep(WINDOW_CHECK).await;
+        }
+    };
+    tokio::select! {
+        // In this order, so a turn in a window that is already gone never starts the CLI.
+        biased;
+        _ = closed => Err(AppError {
+            message: "The window was closed".to_string(),
+        }),
+        result = turn => result,
+    }
+}
+
+/// False once the window is gone: closed by the user, or by a delete of its profile.
+fn is_open(window: &WebviewWindow) -> impl Fn() -> bool + '_ {
+    || window.app_handle().get_webview_window(window.label()).is_some()
+}
+
 #[tauri::command]
 pub async fn send_message(
-    app: AppHandle,
+    window: WebviewWindow,
     state: State<'_, AppState>,
     chat_id: String,
     content: String,
@@ -101,10 +154,7 @@ pub async fn send_message(
 ) -> Result<Message> {
     check_effort(effort.as_deref())?;
 
-    // A chat runs as the profile that owns it, whichever profile is on screen.
-    let profile = state
-        .engine_profile(&db::chat_profile_id(&state.db, &chat_id).await?)
-        .await?;
+    let profile = chat_profile(&state, window.label(), &chat_id).await?;
 
     // A chat with a folder gets tools, and works in that folder.
     let chat = db::get_chat(&state.db, &chat_id).await?;
@@ -162,7 +212,7 @@ pub async fn send_message(
     // Stream response from Claude
     state.answers.lock().unwrap().insert(chat_id.clone(), answer);
     let result = loop {
-        let result = engine::run(
+        let turn = engine::run(
             &profile,
             &session,
             &settings.model,
@@ -170,11 +220,9 @@ pub async fn send_message(
             settings.system_prompt.as_deref(),
             &content,
             tools.as_mut(),
-            |event| {
-                let _ = app.emit("stream_chunk", StreamChunk { chat_id: &chat_id, event });
-            },
-        )
-        .await;
+            |event| emit_chunk(&window, &chat_id, event),
+        );
+        let result = until_closed(is_open(&window), turn).await;
         match result {
             // A chat with messages but no CLI session: it predates the CLI engine, or its first
             // turn never reached the CLI. Start its session now; Claude will not see the
@@ -233,7 +281,9 @@ pub async fn set_chat_permission_mode(
 
 #[tauri::command]
 pub async fn generate_title(
+    window: WebviewWindow,
     state: State<'_, AppState>,
+    chat_id: String,
     user_message: String,
     assistant_response: String,
 ) -> Result<String> {
@@ -242,18 +292,10 @@ pub async fn generate_title(
         user_message,
         assistant_response.chars().take(500).collect::<String>() // Limit assistant response length
     );
-    let profile = state.engine_profile(&state.active()).await?;
-    let title = engine::run(
-        &profile,
-        &Session::Ephemeral,
-        "haiku",
-        None,
-        None,
-        &MessageContent::Text(prompt),
-        None,
-        |_| {},
-    )
-    .await?;
+    let profile = chat_profile(&state, window.label(), &chat_id).await?;
+    let content = MessageContent::Text(prompt);
+    let turn = engine::run(&profile, &Session::Ephemeral, "haiku", None, None, &content, None, |_| {});
+    let title = until_closed(is_open(&window), turn).await?;
     Ok(engine::text_of(&title).trim().to_string())
 }
 
@@ -261,6 +303,11 @@ pub async fn generate_title(
 mod tests {
     use super::*;
     use crate::engine::Block;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::Arc;
+    use tokio::time::timeout;
+
+    const SECOND: std::time::Duration = std::time::Duration::from_secs(1);
 
     #[test]
     fn an_effort_the_cli_does_not_know_is_refused() {
@@ -269,6 +316,124 @@ mod tests {
             check_effort(Some(effort)).expect(effort);
         }
         check_effort(None).unwrap();
+    }
+
+    /// A turn that never answers, and says when it was dropped.
+    async fn endless_turn(dropped: Arc<AtomicBool>) -> Result<()> {
+        struct OnDrop(Arc<AtomicBool>);
+        impl Drop for OnDrop {
+            fn drop(&mut self) {
+                self.0.store(true, Ordering::SeqCst);
+            }
+        }
+        let _guard = OnDrop(dropped);
+        std::future::pending().await
+    }
+
+    #[tokio::test]
+    async fn a_turn_ends_when_its_window_is_closed() {
+        let open = Arc::new(AtomicBool::new(true));
+        let dropped = Arc::new(AtomicBool::new(false));
+        let close = open.clone();
+        tokio::spawn(async move { close.store(false, Ordering::SeqCst) });
+
+        let turn = endless_turn(dropped.clone());
+        let result = timeout(SECOND, until_closed(|| open.load(Ordering::SeqCst), turn)).await;
+
+        let message = result.expect("the turn outlived its window").unwrap_err().message;
+        assert_eq!(message, "The window was closed");
+        assert!(dropped.load(Ordering::SeqCst));
+    }
+
+    // Run many times: without the fixed order, the turn would start in about half of them.
+    #[tokio::test]
+    async fn a_turn_never_starts_in_a_window_that_is_already_closed() {
+        for _ in 0..50 {
+            let started = AtomicBool::new(false);
+            let turn = async {
+                started.store(true, Ordering::SeqCst);
+                Ok(())
+            };
+
+            let message = until_closed(|| false, turn).await.unwrap_err().message;
+
+            assert_eq!(message, "The window was closed");
+            assert!(!started.load(Ordering::SeqCst));
+        }
+    }
+
+    #[tokio::test]
+    async fn a_turn_in_an_open_window_gives_its_own_result() {
+        assert_eq!(until_closed(|| true, async { Ok(7) }).await.unwrap(), 7);
+        let failed: Result<()> = Err(AppError { message: "Not logged in".to_string() });
+        assert_eq!(until_closed(|| true, async { failed }).await.unwrap_err().message, "Not logged in");
+    }
+
+    #[tokio::test]
+    async fn a_turn_longer_than_one_check_of_its_open_window_still_finishes() {
+        let turn = async {
+            tokio::time::sleep(WINDOW_CHECK * 3).await;
+            Ok(7)
+        };
+
+        assert_eq!(until_closed(|| true, turn).await.unwrap(), 7);
+    }
+
+    #[tokio::test]
+    async fn a_chat_runs_only_as_its_own_profile_in_its_own_window() {
+        let temp = std::env::temp_dir().join(format!("claude-lite-test-{}", uuid::Uuid::new_v4()));
+        let pool = db::init_db(temp.join("claude.db")).await.unwrap();
+        // Subscription profiles: nothing here reads the keychain.
+        let home = db::list_profiles(&pool).await.unwrap().remove(0).id;
+        let work = db::create_profile(&pool, "Work", "subscription").await.unwrap().id;
+        let chat_h = db::create_chat(&pool, &home, None).await.unwrap().id;
+        let chat_w = db::create_chat(&pool, &work, None).await.unwrap().id;
+        let state = AppState {
+            db: pool,
+            profiles_dir: temp.join("profiles"),
+            answers: Default::default(),
+            deleting: Default::default(),
+        };
+        let (home_window, work_window) = (windows::label(&home), windows::label(&work));
+
+        let profile = chat_profile(&state, &home_window, &chat_h).await.ok().unwrap();
+        assert_eq!(profile.config_dir, temp.join("profiles").join(&home));
+        assert!(profile.api_key.is_none());
+
+        // `engine::Profile` has no Debug, on purpose: it can hold an API key.
+        for (window, chat) in [(&work_window, &chat_h), (&home_window, &chat_w)] {
+            let message = chat_profile(&state, window, chat).await.err().unwrap().message;
+            assert_eq!(message, "This chat belongs to another profile");
+        }
+        let profile = chat_profile(&state, &work_window, &chat_w).await.ok().unwrap();
+        assert_eq!(profile.config_dir, temp.join("profiles").join(&work));
+        let message = chat_profile(&state, "main", &chat_h).await.err().unwrap().message;
+        assert_eq!(message, "This window does not belong to a profile");
+        assert!(chat_profile(&state, &home_window, "nope").await.is_err());
+
+        state.db.close().await;
+        std::fs::remove_dir_all(temp).ok();
+    }
+
+    #[test]
+    fn a_turn_s_events_reach_only_its_own_window() {
+        use tauri::{Listener, WebviewUrl, WebviewWindowBuilder};
+        let app = tauri::test::mock_app();
+        let heard = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let window = |label: &'static str| {
+            let window = WebviewWindowBuilder::new(app.handle(), label, WebviewUrl::default()).build().unwrap();
+            let heard = heard.clone();
+            window.listen("stream_chunk", move |event| {
+                heard.lock().unwrap().push((label, event.payload().to_string()));
+            });
+            window
+        };
+        let (home, _work) = (window("profile-home"), window("profile-work"));
+
+        emit_chunk(&home, "c1", &engine::Event::Text { delta: "hi".into() });
+
+        let chunk = r#"{"chat_id":"c1","kind":"text","delta":"hi"}"#.to_string();
+        assert_eq!(*heard.lock().unwrap(), [("profile-home", chunk)]);
     }
 
     #[test]

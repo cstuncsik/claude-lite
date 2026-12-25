@@ -10,13 +10,14 @@ const smallButton =
 export default function ProfileSwitcher() {
   const {
     profiles, currentId, status, isBusy, error,
-    init, select, create, remove, login, setApiKey, loadMcpConfig, saveMcpConfig,
+    init, open, create, remove, login, setApiKey, loadMcpConfig, saveMcpConfig,
   } = useProfilesStore();
   const [showNew, setShowNew] = useState(false);
   const [name, setName] = useState('');
   const [authKind, setAuthKind] = useState<AuthKind>('subscription');
   const [apiKey, setApiKeyInput] = useState('');
   const [confirmDelete, setConfirmDelete] = useState(false);
+  const [picked, setPicked] = useState('');
   // The MCP editor's text. Null while the editor is closed.
   const [mcpText, setMcpText] = useState<string | null>(null);
   const [mcpSaved, setMcpSaved] = useState(false);
@@ -28,22 +29,15 @@ export default function ProfileSwitcher() {
     init();
   }, []);
 
-  useEffect(() => {
-    setConfirmDelete(false);
-    setApiKeyInput('');
-    // Text loaded for one profile must never be saved into another.
-    setMcpText(null);
-    setMcpSaved(false);
-    setMcpError(null);
-  }, [currentId]);
-
   const current = profiles.find((p) => p.id === currentId);
+  const others = profiles.filter((p) => p.id !== currentId);
+  // Falls back to the first one, so a pick deleted from another window cannot go stale.
+  const other = others.find((p) => p.id === picked) ?? others[0];
 
   const handleCreate = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!name.trim()) return;
-    await create(name, authKind, authKind === 'api_key' ? apiKey : undefined);
-    if (!useProfilesStore.getState().error) {
+    if (await create(name, authKind, authKind === 'api_key' ? apiKey : undefined)) {
       setName('');
       setApiKeyInput('');
       setShowNew(false);
@@ -86,19 +80,10 @@ export default function ProfileSwitcher() {
   return (
     <div className="px-4 py-3 border-b border-slate-700/50 space-y-2">
       <div className="flex items-center gap-2">
-        <select
-          aria-label="Profile"
-          value={currentId ?? ''}
-          onChange={(e) => select(e.target.value)}
-          disabled={isBusy}
-          className={field}
-        >
-          {profiles.map((profile) => (
-            <option key={profile.id} value={profile.id}>
-              {profile.name}
-            </option>
-          ))}
-        </select>
+        <span className="text-xs text-teal-300">Profile</span>
+        <span className="flex-1 min-w-0 truncate text-sm text-white" title={current?.name}>
+          {current?.name}
+        </span>
         <button
           onClick={() => setShowNew(!showNew)}
           className="text-teal-400 hover:text-white hover:bg-slate-700/50 rounded-lg p-1.5 transition-all cursor-pointer"
@@ -111,6 +96,26 @@ export default function ProfileSwitcher() {
           </svg>
         </button>
       </div>
+
+      {other && (
+        <div className="flex items-center gap-2">
+          <select
+            aria-label="Other profile"
+            value={other.id}
+            onChange={(e) => setPicked(e.target.value)}
+            className={field}
+          >
+            {others.map((profile) => (
+              <option key={profile.id} value={profile.id}>
+                {profile.name}
+              </option>
+            ))}
+          </select>
+          <button type="button" onClick={() => open(other.id)} className={`${smallButton} shrink-0`}>
+            Open window
+          </button>
+        </div>
+      )}
 
       {showNew && (
         <form onSubmit={handleCreate} className="space-y-2">
@@ -242,7 +247,7 @@ export default function ProfileSwitcher() {
 
           {profiles.length > 1 && confirmDelete && (
             <div className="flex flex-wrap items-center gap-2">
-              <span className="w-full text-red-300">Delete profile and its chats?</span>
+              <span className="w-full text-red-300 break-words">Delete "{current.name}" and its chats?</span>
               <button onClick={() => remove(current.id)} disabled={isBusy} className={smallButton}>
                 Delete
               </button>

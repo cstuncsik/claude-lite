@@ -3,9 +3,10 @@ use crate::db::models::Profile;
 use crate::engine;
 use crate::error::{AppError, Result};
 use crate::state::{api_key_entry, AppState};
+use crate::windows;
 use serde_json::{json, Value};
 use std::path::Path;
-use tauri::State;
+use tauri::{AppHandle, Emitter, State, WebviewWindow};
 
 fn store_api_key(profile_id: &str, api_key: &str) -> Result<()> {
     let api_key = api_key.trim();
@@ -22,13 +23,15 @@ pub async fn list_profiles(state: State<'_, AppState>) -> Result<Vec<Profile>> {
     Ok(db::list_profiles(&state.db).await?)
 }
 
+/// The profile of the window that asks.
 #[tauri::command]
-pub fn active_profile(state: State<'_, AppState>) -> String {
-    state.active()
+pub fn active_profile(window: WebviewWindow) -> Result<String> {
+    windows::profile_of(window.label())
 }
 
 #[tauri::command]
 pub async fn create_profile(
+    app: AppHandle,
     state: State<'_, AppState>,
     name: String,
     auth_kind: String,
@@ -41,17 +44,26 @@ pub async fn create_profile(
         });
     }
     let profile = db::create_profile(&state.db, name, &auth_kind).await?;
+    // Every window lists the profiles. Before the key is stored: the profile exists from here
+    // on, also when the key is refused.
+    let _ = app.emit("profiles_changed", ());
     if let Some(api_key) = api_key.filter(|_| auth_kind == "api_key") {
         store_api_key(&profile.id, &api_key)?;
     }
     Ok(profile)
 }
 
+/// Opens the profile's window, or focuses the one it already has.
 #[tauri::command]
-pub async fn select_profile(state: State<'_, AppState>, profile_id: String) -> Result<()> {
-    db::touch_profile(&state.db, &profile_id).await?;
-    *state.active.lock().unwrap() = profile_id;
-    Ok(())
+pub async fn open_profile(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    profile_id: String,
+) -> Result<()> {
+    // Not while a delete runs: its profile is still found until the delete's last step.
+    let _deleting = state.deleting.lock().await;
+    let profile = db::get_profile(&state.db, &profile_id).await?;
+    windows::open(&app, &state.db, &profile).await
 }
 
 #[tauri::command]
@@ -64,27 +76,57 @@ pub async fn set_profile_api_key(
     store_api_key(&profile_id, &api_key)
 }
 
-/// Removes the profile with its chats, its stored key or login, and its CLI config dir.
-#[tauri::command]
-pub async fn delete_profile(state: State<'_, AppState>, profile_id: String) -> Result<()> {
-    // Looking the id up first also keeps a made-up id out of the path removed below.
-    let profile = db::get_profile(&state.db, &profile_id).await?;
-    if state.active() == profile_id {
-        return Err(AppError {
-            message: "Switch to another profile before deleting this one".to_string(),
-        });
+/// The profile to delete and the one that takes over when its window is the last.
+async fn deletable(pool: &sqlx::SqlitePool, profile_id: &str) -> Result<(Profile, Profile)> {
+    // Looking the id up first also keeps a made-up id out of the path a delete removes.
+    let profile = db::get_profile(pool, profile_id).await?;
+    match db::last_used_profile(pool, Some(profile_id)).await? {
+        Some(other) => Ok((profile, other)),
+        None => Err(AppError {
+            message: "Cannot delete the only profile".to_string(),
+        }),
     }
+}
 
-    let config_dir = state.config_dir(&profile_id);
+/// Closes the profile's window, then removes the profile. Refuses the only profile.
+#[tauri::command]
+pub async fn delete_profile(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    profile_id: String,
+) -> Result<()> {
+    // Two windows deleting their own profiles must not both find the other one still there.
+    let _deleting = state.deleting.lock().await;
+    let (profile, takeover) = deletable(&state.db, &profile_id).await?;
+    // First, so the window's turns end before its config dir goes.
+    windows::close(&app, &state.db, &profile_id, &takeover).await?;
+    // ponytail: waits out a few of the turns' window checks instead of counting the window's
+    // turns. Count them if a CLI process is ever seen to outlive this.
+    tokio::time::sleep(super::chat::WINDOW_CHECK * 3).await;
+    // Only a profile's own window offers the delete, and it is gone by now: nothing else would
+    // show a failure.
+    // With the name: the dialog is on no window, and this profile's is closed by now.
+    remove_profile(&state, &profile).await.inspect_err(|e| {
+        windows::report(&app, &format!("Could not delete profile \"{}\": {}", profile.name, e.message), false)
+    })?;
+    let _ = app.emit("profiles_changed", ());
+    Ok(())
+}
+
+/// Removes the profile with its chats, its stored key or login, and its CLI config dir.
+async fn remove_profile(state: &AppState, profile: &Profile) -> Result<()> {
+    let profile_id = &profile.id;
+    let config_dir = state.config_dir(profile_id);
     if profile.auth_kind == "subscription" && config_dir.exists() {
-        // Best effort: drops the CLI's own keychain entry for this config dir.
-        let _ = engine::logout(&engine::Profile {
+        // Best effort: drops the CLI's own keychain entry for this config dir. With a limit: a
+        // delete holds the lock that every window open waits for.
+        let profile = engine::Profile {
             config_dir: config_dir.clone(),
             api_key: None,
-        })
-        .await;
+        };
+        let _ = tokio::time::timeout(std::time::Duration::from_secs(30), engine::logout(&profile)).await;
     }
-    match api_key_entry(&profile_id)?.delete_credential() {
+    match api_key_entry(profile_id)?.delete_credential() {
         Ok(()) | Err(keyring::Error::NoEntry) => {}
         Err(e) => return Err(e.into()),
     }
@@ -92,7 +134,7 @@ pub async fn delete_profile(state: State<'_, AppState>, profile_id: String) -> R
         Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e.into()),
         _ => {}
     }
-    Ok(db::delete_profile(&state.db, &profile_id).await?)
+    Ok(db::delete_profile(&state.db, profile_id).await?)
 }
 
 /// The CLI's `auth status` JSON for the profile (`loggedIn`, `authMethod`, account fields).
@@ -256,6 +298,27 @@ mod tests {
 
     fn temp_dir() -> std::path::PathBuf {
         std::env::temp_dir().join(format!("claude-lite-test-{}", uuid::Uuid::new_v4()))
+    }
+
+    #[tokio::test]
+    async fn a_profile_can_be_deleted_only_while_another_one_remains() {
+        let path = temp_dir().with_extension("db");
+        let pool = db::init_db(path.clone()).await.unwrap();
+        let home = db::list_profiles(&pool).await.unwrap().remove(0);
+
+        let message = deletable(&pool, &home.id).await.unwrap_err().message;
+        assert_eq!(message, "Cannot delete the only profile");
+
+        let work = db::create_profile(&pool, "Work", "api_key").await.unwrap();
+        let (profile, takeover) = deletable(&pool, &work.id).await.unwrap();
+        assert_eq!((profile.id, takeover.id), (work.id, home.id));
+
+        // A made-up id never reaches the path that a delete removes.
+        for id in ["nope", "/tmp/x", "../x"] {
+            assert!(deletable(&pool, id).await.is_err(), "{id}");
+        }
+        pool.close().await;
+        std::fs::remove_file(path).ok();
     }
 
     #[test]

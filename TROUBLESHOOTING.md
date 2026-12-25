@@ -55,8 +55,9 @@ Not logged in · Please run /login
 or `No API key set for profile "..."`.
 
 **Solution:**
-The profile selected in the sidebar has no credentials yet. For a subscription profile click
-"Log in" under the profile dropdown; for an API key profile paste the key there and save.
+The window's profile, named at the top of the sidebar, has no credentials yet. For a
+subscription profile click "Log in" under the profile name; for an API key profile paste the key
+there and save.
 If the browser login never completes, run it in a terminal instead (macOS path shown):
 ```bash
 CLAUDE_CONFIG_DIR="$HOME/Library/Application Support/com.csaba.claude-lite/profiles/<profile id>" claude auth login
@@ -120,7 +121,7 @@ lsof -ti:1420 | xargs kill -9
 3. Check browser console (Cmd+Option+I on macOS)
 
 **Debug Steps:**
-1. Check the login or key status under the profile dropdown
+1. Check the login or key status under the profile name
 2. Check network tab for failed requests
 3. Look at console for errors
 4. Check if streaming events are firing
@@ -138,6 +139,14 @@ lsof -ti:1420 | xargs kill -9
    pnpm install
    ```
 3. Check for port conflicts (see #5)
+4. Quit the installed app before `pnpm tauri dev`. Both use the same identifier, so the second
+   one hands over to the one that is running and exits.
+5. If the app exits at once with no window (macOS), another process still answers on its
+   single-instance socket, for example a copy that hangs without a window. Quit that copy, or
+   remove the socket:
+   ```bash
+   rm /tmp/com_csaba_claude_lite_si.sock
+   ```
 
 ## Development Tips
 
