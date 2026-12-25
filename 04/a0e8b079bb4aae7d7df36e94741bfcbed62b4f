@@ -1,0 +1,21 @@
+src/App.tsx
+  s_65f4917ba37bd6::t_918800d718a6d4 19-24
+src/App.test.tsx
+  s_65f4917ba37bd6::t_918800d718a6d4 28-41
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "04a0e8b079bb4aae7d7df36e94741bfcbed62b4f",
+  "prompts": {},
+  "sessions": {
+    "s_65f4917ba37bd6": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "10ba74b2-8430-4b2d-925b-fda3aaf9d118",
+        "model": "claude-fable-5-2"
+      },
+      "human_author": "Csaba Tuncsik <csaba.tuncsik@gmail.com>"
+    }
+  }
+}
