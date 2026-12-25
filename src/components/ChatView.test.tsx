@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { render, screen } from '@testing-library/react';
+import { act, render, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import type { Block, Chat } from '../lib/types';
 
@@ -157,5 +157,22 @@ describe('ChatView', () => {
 
     expect(screen.queryByText('Read')).not.toBeInTheDocument();
     expect(screen.queryByRole('button', { name: 'Allow' })).not.toBeInTheDocument();
+  });
+
+  it('shows a failed turn\'s error in its own chat only', () => {
+    useChatsStore.setState({ currentChat: { ...chat, id: 'c2' }, turnErrors: { c1: 'boom' } });
+    render(<ChatView />);
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+
+    // Back in the turn's chat, also when nothing had streamed.
+    act(() => useChatsStore.setState({ currentChat: chat }));
+    expect(screen.getByRole('alert')).toHaveTextContent('boom');
+  });
+
+  it('shows a failed turn\'s error next to another error, not in its place', () => {
+    useChatsStore.setState({ currentChat: chat, error: 'no answer sent', turnErrors: { c1: 'boom' } });
+    render(<ChatView />);
+
+    expect(screen.getAllByRole('alert').map((alert) => alert.textContent)).toEqual(['no answer sent', 'boom']);
   });
 });

@@ -221,6 +221,7 @@ export default function ChatView() {
 		messages,
 		streamingBlocks,
 		streamingChatId,
+		turnErrors,
 		permissions,
 		mcpServers,
 		answerPermission,
@@ -492,13 +493,18 @@ export default function ChatView() {
 						{notConnected ? `MCP servers: ${notConnected}` : null}
 					</p>
 
-					{error && (
-						<p
-							role="alert"
-							className="mb-6 px-4 py-3 rounded-xl border border-red-400/40 bg-red-500/10 text-red-200 text-sm break-words"
-						>
-							{error}
-						</p>
+					{/* The second is why this chat's last turn failed: it stays until its next turn. */}
+					{[error, turnErrors[currentChat.id]].map(
+						(message, i) =>
+							message && (
+								<p
+									key={i}
+									role="alert"
+									className="mb-6 px-4 py-3 rounded-xl border border-red-400/40 bg-red-500/10 text-red-200 text-sm break-words"
+								>
+									{message}
+								</p>
+							),
 					)}
 
 					<div ref={messagesEndRef} />
