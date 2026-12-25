@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::time::Duration;
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
-use tokio::process::{ChildStdin, Command};
+use tokio::process::{Child, ChildStdin, Command};
 use tokio::sync::mpsc;
 
 /// One persona: its own CLI config dir (login, sessions, settings) and how it pays.
@@ -89,10 +89,69 @@ fn command(profile: &Profile, cwd: Option<&Path>) -> Result<Command> {
     cmd.env("CLAUDE_CONFIG_DIR", &profile.config_dir)
         // Sessions are stored per working directory, so it has to stay the same across turns.
         .current_dir(cwd.unwrap_or(&profile.config_dir));
+    own_group(&mut cmd);
     if let Some(key) = &profile.api_key {
         cmd.env("ANTHROPIC_API_KEY", key);
     }
     Ok(cmd)
+}
+
+/// Starts the command in a process group of its own, so `Group` can end it together with what
+/// it starts.
+fn own_group(cmd: &mut Command) {
+    #[cfg(unix)]
+    cmd.process_group(0);
+    #[cfg(not(unix))]
+    let _ = cmd;
+}
+
+/// The process groups of the CLIs that are running.
+static GROUPS: std::sync::Mutex<Vec<u32>> = std::sync::Mutex::new(Vec::new());
+
+/// A started CLI's process group. Dropped while the CLI runs, it kills the group: the CLI and
+/// what the CLI started (MCP servers, shell commands), which killing the CLI alone leaves behind.
+// ponytail: unix only, and a child that moved to a group of its own survives. Elsewhere
+// kill_on_drop still ends the CLI itself.
+struct Group(Option<u32>);
+
+impl Group {
+    fn of(child: &Child) -> Self {
+        let id = child.id();
+        GROUPS.lock().unwrap().extend(id);
+        Group(id)
+    }
+
+    /// The CLI has ended by itself. Its id may be another process's from here on, so nothing
+    /// is killed any more.
+    fn ended(&mut self) -> Option<u32> {
+        let id = self.0.take()?;
+        GROUPS.lock().unwrap().retain(|group| *group != id);
+        Some(id)
+    }
+}
+
+impl Drop for Group {
+    fn drop(&mut self) {
+        self.ended().map(kill_group);
+    }
+}
+
+fn kill_group(id: u32) {
+    #[cfg(unix)]
+    {
+        extern "C" {
+            fn kill(pid: i32, signal: i32) -> i32;
+        }
+        // A negative pid means the group. 9 is SIGKILL on every unix.
+        unsafe { kill(-(id as i32), 9) };
+    }
+    #[cfg(not(unix))]
+    let _ = id;
+}
+
+/// Ends every CLI that still runs. For when the app exits: nothing is dropped then.
+pub fn kill_all() {
+    GROUPS.lock().unwrap().drain(..).for_each(kill_group);
 }
 
 fn start_error(e: std::io::Error) -> AppError {
@@ -124,11 +183,13 @@ pub async fn login(profile: &Profile) -> Result<()> {
         .kill_on_drop(true)
         .spawn()
         .map_err(start_error)?;
+    let mut group = Group::of(&child);
     let output = tokio::time::timeout(Duration::from_secs(300), child.wait_with_output())
         .await
         .map_err(|_| AppError {
             message: "Login timed out after 5 minutes".to_string(),
         })??;
+    group.ended();
     if output.status.success() {
         Ok(())
     } else {
@@ -139,13 +200,17 @@ pub async fn login(profile: &Profile) -> Result<()> {
 }
 
 pub async fn logout(profile: &Profile) -> Result<()> {
-    command(profile, None)?
+    let mut child = command(profile, None)?
         .args(["auth", "logout"])
         .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
         .kill_on_drop(true)
-        .output()
-        .await
+        .spawn()
         .map_err(start_error)?;
+    let mut group = Group::of(&child);
+    child.wait().await?;
+    group.ended();
     Ok(())
 }
 
@@ -514,6 +579,7 @@ pub async fn run(
         .kill_on_drop(true)
         .spawn()
         .map_err(start_error)?;
+    let mut group = Group::of(&child);
 
     // Stdin stays open for permission answers. Closing it after the result lets the CLI exit.
     let mut stdin = child.stdin.take();
@@ -575,6 +641,7 @@ pub async fn run(
     }
 
     let status = child.wait().await?;
+    group.ended();
     match outcome {
         Some(Line::Done) => Ok(blocks),
         Some(Line::Failed(message)) => Err(AppError { message }),
@@ -647,6 +714,62 @@ pub fn build_content(content: &str, images: Option<&str>, documents: Option<&str
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Whether a process is still there.
+    #[cfg(unix)]
+    fn alive(pid: i32) -> bool {
+        extern "C" {
+            fn kill(pid: i32, signal: i32) -> i32;
+        }
+        unsafe { kill(pid, 0) == 0 }
+    }
+
+    /// A stand-in for the CLI that starts a process of its own and says its pid. With `wait`
+    /// it then keeps running, as a turn does.
+    #[cfg(unix)]
+    async fn cli_with_a_child(wait: &str) -> (Child, i32) {
+        let mut cmd = Command::new("sh");
+        own_group(&mut cmd);
+        let script = format!("sleep 60 & echo $!; {wait}");
+        let mut child = cmd.args(["-c", &script]).stdout(Stdio::piped()).kill_on_drop(true).spawn().unwrap();
+        let mut lines = BufReader::new(child.stdout.take().unwrap()).lines();
+        let started = lines.next_line().await.unwrap().unwrap().parse().unwrap();
+        (child, started)
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_cli_dropped_mid_turn_takes_what_it_started_with_it() {
+        let (child, started) = cli_with_a_child("wait").await;
+        let group = Group::of(&child);
+        assert!(alive(started));
+
+        drop(group);
+
+        for _ in 0..200 {
+            if !alive(started) {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        panic!("what the CLI started is still running");
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_cli_that_ended_by_itself_is_not_killed_afterwards() {
+        let (mut child, started) = cli_with_a_child("exit").await;
+        let mut group = Group::of(&child);
+        child.wait().await.unwrap();
+
+        let id = group.ended().unwrap();
+        drop(group);
+
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        assert!(alive(started), "a group was killed whose id may be another process's by now");
+        assert!(!GROUPS.lock().unwrap().contains(&id));
+        kill_group(id);
+    }
     use serde_json::json;
     use std::ffi::OsStr;
 

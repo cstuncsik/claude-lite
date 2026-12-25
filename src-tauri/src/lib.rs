@@ -71,6 +71,13 @@ pub fn run() {
             commands::set_chat_permission_mode,
             commands::generate_title,
         ])
-        .run(tauri::generate_context!())
-        .expect("error while running tauri application");
+        .build(tauri::generate_context!())
+        .expect("error while running tauri application")
+        .run(|_, event| {
+            // A quit, or the last window closed, mid-turn: the turn is not dropped, so its CLI
+            // would run on.
+            if let tauri::RunEvent::Exit = event {
+                engine::kill_all();
+            }
+        });
 }
