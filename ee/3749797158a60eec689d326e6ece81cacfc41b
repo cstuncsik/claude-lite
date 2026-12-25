@@ -1,0 +1,21 @@
+src/components/ProfilePanel.tsx
+  s_65f4917ba37bd6::t_453d730b62f5ef 22-23,60-61,66-71,227,287,291
+src/components/ProfilePanel.test.tsx
+  s_65f4917ba37bd6::t_a523c943c539ed 154-191
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "ee3749797158a60eec689d326e6ece81cacfc41b",
+  "prompts": {},
+  "sessions": {
+    "s_65f4917ba37bd6": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "10ba74b2-8430-4b2d-925b-fda3aaf9d118",
+        "model": "claude-fable-5-2"
+      },
+      "human_author": "Csaba Tuncsik <csaba.tuncsik@gmail.com>"
+    }
+  }
+}
