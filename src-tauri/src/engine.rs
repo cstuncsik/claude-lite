@@ -151,7 +151,12 @@ impl Group {
 
 impl Drop for Group {
     fn drop(&mut self) {
-        self.ended().map(kill_group);
+        if let Some(id) = self.0 {
+            // Registered until it is killed: the kill takes a moment, and a quit in that
+            // moment must still find it.
+            kill_group(id);
+            self.ended();
+        }
     }
 }
 
@@ -188,6 +193,13 @@ fn descendants(pid: i32) -> Vec<i32> {
             Some((ids.next()??, ids.next()??))
         })
         .collect();
+    started_by(pid, &parents)
+}
+
+/// What `pid` started, and what those started in turn. `parents` pairs each process with its
+/// parent.
+#[cfg(unix)]
+fn started_by(pid: i32, parents: &[(i32, i32)]) -> Vec<i32> {
     let mut found = vec![pid];
     let mut next = 0;
     while next < found.len() {
@@ -791,17 +803,23 @@ mod tests {
         (child, group, started)
     }
 
+    /// The id of the process's group.
     #[cfg(unix)]
-    #[tokio::test]
-    async fn a_cli_starts_in_a_process_group_of_its_own() {
+    fn group_of(pid: i32) -> i32 {
         extern "C" {
             fn getpgid(pid: i32) -> i32;
         }
+        // SAFETY: getpgid takes an integer and touches no memory.
+        unsafe { getpgid(pid) }
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_cli_starts_in_a_process_group_of_its_own() {
         let (child, mut group) = start(Command::new("sleep").arg("60")).unwrap();
         let pid = child.id().unwrap() as i32;
 
-        // SAFETY: getpgid takes an integer and touches no memory.
-        assert_eq!(unsafe { getpgid(pid) }, pid, "a signal to the group would go to this app's own");
+        assert_eq!(group_of(pid), pid, "a signal to the group would go to this app's own");
         assert!(GROUPS.lock().unwrap().contains(&(pid as u32)), "a quit would not end it");
 
         kill_group(pid as u32);
@@ -827,8 +845,13 @@ mod tests {
     #[tokio::test]
     async fn a_cli_dropped_mid_turn_takes_what_it_started_with_it() {
         for started in ["sleep 60", DETACHED] {
-            let (_child, group, started_pid) = cli_with_a_child(started, "wait").await;
+            let (child, group, started_pid) = cli_with_a_child(started, "wait").await;
             assert!(alive(started_pid));
+            // Not before it has left the group: until then a kill of the group alone ends it.
+            let cli = child.id().unwrap() as i32;
+            while started == DETACHED && group_of(started_pid) == cli {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
 
             drop(group);
 
@@ -840,6 +863,7 @@ mod tests {
     #[tokio::test]
     async fn a_cli_that_ended_by_itself_is_not_killed_afterwards() {
         let (mut child, mut group, started) = cli_with_a_child("sleep 60", "exit").await;
+        let id = child.id().unwrap();
         finish(&mut child, &mut group).await.unwrap();
 
         assert_eq!(group.ended(), None);
@@ -847,20 +871,33 @@ mod tests {
 
         tokio::time::sleep(Duration::from_millis(100)).await;
         assert!(alive(started), "a group was killed whose id may be another process's by now");
-        assert!(!GROUPS.lock().unwrap().contains(&child.id().unwrap_or_default()));
+        assert!(!GROUPS.lock().unwrap().contains(&id), "a quit would kill it");
         // SAFETY: as in `alive`. The stand-in's process is this test's to end.
         unsafe { kill(started, 9) };
     }
 
     #[cfg(unix)]
     #[tokio::test]
-    async fn a_hang_up_is_waited_for_and_does_not_end_the_app_at_once() {
-        let signal = end_signal().unwrap();
+    async fn a_signal_that_would_end_the_app_alone_is_waited_for() {
+        // SIGHUP, SIGINT and SIGTERM, on every unix.
+        for sent in [1, 2, 15] {
+            let signal = end_signal().unwrap();
 
-        // SAFETY: as in `alive`. 1 is SIGHUP on every unix, and it is caught from here on.
-        unsafe { kill(std::process::id() as i32, 1) };
+            // SAFETY: as in `alive`. The three are caught from the first `end_signal` on.
+            unsafe { kill(std::process::id() as i32, sent) };
 
-        tokio::time::timeout(Duration::from_secs(5), signal).await.expect("the hang-up was not noticed");
+            tokio::time::timeout(Duration::from_secs(5), signal).await.unwrap_or_else(|_| panic!("signal {sent} was not noticed"));
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn what_a_cli_started_is_found_however_deep() {
+        // (pid, parent): 2 started 3 and 5, 3 started 4, and 6 is another process's.
+        let parents = [(2, 1), (3, 2), (4, 3), (5, 2), (6, 1)];
+
+        assert_eq!(started_by(2, &parents), [3, 5, 4]);
+        assert_eq!(started_by(4, &parents), [0i32; 0]);
     }
 
     #[cfg(unix)]

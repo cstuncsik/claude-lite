@@ -168,7 +168,7 @@ describe('ProfilePanel windows', () => {
 
   it('a delete that runs cannot be taken back: Cancel, Escape and the toggle wait for it', async () => {
     let fail!: (reason: string) => void;
-    vi.mocked(api.deleteProfile).mockReturnValue(new Promise((_, reject) => (fail = reject)));
+    vi.mocked(api.deleteProfile).mockReturnValueOnce(new Promise((_, reject) => (fail = reject)));
     render(<ProfilePanel />);
     const toggle = await screen.findByRole('button', { name: 'Delete profile' });
     await userEvent.click(toggle);
@@ -177,14 +177,20 @@ describe('ProfilePanel windows', () => {
 
     await userEvent.click(within(question).getByRole('button', { name: 'Delete' }));
 
-    expect(cancel).toBeDisabled();
-    expect(toggle).toBeDisabled();
+    // Marked, not disabled: Cancel keeps the focus, and with it Escape keeps reaching the question.
+    expect(cancel).toHaveAttribute('aria-disabled', 'true');
+    expect(toggle).toHaveAttribute('aria-disabled', 'true');
+    expect(within(question).getByRole('button', { name: 'Deleting…' })).toBeDisabled();
+    // Its form would take the question's place.
+    expect(screen.getByRole('button', { name: 'New profile' })).toBeDisabled();
+    await userEvent.click(cancel);
+    await userEvent.click(toggle);
     fireEvent.keyDown(question, { key: 'Escape' });
     expect(question).toBeInTheDocument();
 
     // It failed, so there is something to cancel again.
     await act(async () => fail('Database error'));
-    expect(cancel).toBeEnabled();
+    expect(cancel).toHaveAttribute('aria-disabled', 'false');
     await userEvent.click(cancel);
     expect(screen.queryByRole('group')).not.toBeInTheDocument();
   });

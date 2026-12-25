@@ -32,9 +32,16 @@ pub fn run() {
             {
                 let app_handle = app_handle.clone();
                 tauri::async_runtime::spawn(async move {
+                    match engine::end_signal() {
+                        Ok(signal) => signal.await,
+                        Err(e) => return eprintln!("A signal will not end the CLIs: {}", e.message),
+                    }
+                    app_handle.exit(0);
+                    // The signals stay caught, so a quit that hangs is ended on the next one.
                     if let Ok(signal) = engine::end_signal() {
                         signal.await;
-                        app_handle.exit(0);
+                        engine::kill_all();
+                        std::process::exit(1);
                     }
                 });
             }

@@ -111,6 +111,8 @@ export default function ProfilePanel() {
         </span>
         <button
           onClick={toggleNew}
+          // Its form would take the place of a delete question whose delete runs.
+          disabled={deleting}
           className="text-teal-400 hover:text-white hover:bg-slate-700/50 rounded-lg p-1.5 transition-all cursor-pointer"
           title="New profile"
           aria-label="New profile"
@@ -224,9 +226,9 @@ export default function ProfilePanel() {
               <button
                 ref={deleteToggleRef}
                 onClick={() => (confirmDelete ? cancelDelete() : setConfirmDelete(true))}
-                disabled={deleting}
+                aria-disabled={deleting}
                 aria-expanded={confirmDelete}
-                className="text-teal-500 hover:text-red-300 cursor-pointer transition-colors"
+                className="text-teal-500 hover:text-red-300 cursor-pointer transition-colors aria-disabled:opacity-50 aria-disabled:cursor-default"
               >
                 Delete profile
               </button>
@@ -285,10 +287,16 @@ export default function ProfilePanel() {
                 Delete "{current.name}" and its chats?
               </span>
               <button onClick={handleDelete} disabled={isBusy} className={smallButton}>
-                Delete
+                {deleting ? 'Deleting…' : 'Delete'}
               </button>
               {/* The focus starts on the answer that changes nothing. */}
-              <button autoFocus onClick={cancelDelete} disabled={deleting} className={smallButton}>
+              {/* Marked, not disabled, while the delete runs: a disabled button gives up the focus. */}
+              <button
+                autoFocus
+                onClick={cancelDelete}
+                aria-disabled={deleting}
+                className={`${smallButton} aria-disabled:opacity-50 aria-disabled:cursor-default`}
+              >
                 Cancel
               </button>
             </div>

@@ -39,7 +39,7 @@ fn is_app_url(url: &Url, dev_url: Option<&Url>) -> bool {
     let built = url.port().is_none()
         && match (url.scheme(), url.host_str()) {
             ("tauri", Some("localhost")) => !cfg!(windows),
-            ("http" | "https", Some("tauri.localhost")) => cfg!(windows),
+            ("http", Some("tauri.localhost")) => cfg!(windows),
             _ => false,
         };
     let served = built || dev_url.is_some_and(|dev_url| url.origin() == dev_url.origin());
@@ -238,6 +238,8 @@ mod tests {
             // A relative link in an answer.
             format!("{built}/README.md"),
             "http://tauri.localhost:8080/".to_string(),
+            // Nothing serves the app over https, on Windows either.
+            "https://tauri.localhost/".to_string(),
             "https://example.com/".to_string(),
             "http://localhost:1420/".to_string(),
             "tauri://example.com/".to_string(),
@@ -266,7 +268,7 @@ mod tests {
         assert_eq!(navigated("http://tauri.localhost:8080/"), (false, Some("http://tauri.localhost:8080/".to_string())));
         // Neither loaded nor handed on: only a web link is the browser's.
         assert_eq!(navigated("file:///etc/passwd"), (false, None));
-        assert_eq!(navigated(&format!("{}/README.md", BUILT.0)), (false, None));
+        assert_eq!(navigated("tauri://example.com/"), (false, None));
     }
 
     #[test]

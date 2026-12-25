@@ -39,7 +39,7 @@ describe('ChatView', () => {
   });
 
   it('makes only a web link a link, so that no click reloads the app in the window', () => {
-    const content = 'See [the docs](https://example.com/docs), [the readme](README.md), [nothing]() and [mail](mailto:a@example.com).';
+    const content = `See [the docs](https://example.com/docs "Docs"), [the readme](README.md), [nothing](), [mail](mailto:a@example.com) and [this app](${location.origin}/).`;
     useChatsStore.setState({
       currentChat: chat,
       messages: [{ id: 'm', chat_id: 'c1', role: 'assistant', content, created_at: '' }],
@@ -47,8 +47,12 @@ describe('ChatView', () => {
 
     render(<ChatView />);
 
-    expect(screen.getAllByRole('link').map((link) => link.getAttribute('href'))).toEqual(['https://example.com/docs']);
-    expect(screen.getByText(/the readme, nothing and mail\./)).toBeInTheDocument();
+    const links = screen.getAllByRole('link');
+    expect(links.map((link) => link.getAttribute('href'))).toEqual(['https://example.com/docs']);
+    expect(links[0]).toHaveAttribute('title', 'Docs');
+    // What is no link still says where it pointed.
+    const rest = `, the readme (README.md), nothing, mail (mailto:a@example.com) and this app (${location.origin}/).`;
+    expect(screen.getByText((text) => text.endsWith(rest))).toBeInTheDocument();
   });
 
   it('shows stored thinking collapsed, above the answer', () => {

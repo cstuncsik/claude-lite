@@ -6,6 +6,17 @@ import MessageInput from "./MessageInput";
 import type { Block, Message, PermissionRequest } from "../lib/types";
 import "highlight.js/styles/github-dark.css";
 
+// Whether a link in an answer leads elsewhere on the web: the window hands such a link to the
+// browser. Any other (a relative path, an unsafe link that was emptied, the app's own address)
+// would load in the window, in place of the app.
+function isWebLink(href: string) {
+	try {
+		return /^https?:\/\//i.test(href) && new URL(href).origin !== location.origin;
+	} catch {
+		return false;
+	}
+}
+
 const markdownComponents: Components = {
 	code({ node, inline, className, children, ...props }: any) {
 		return inline ? (
@@ -47,10 +58,21 @@ const markdownComponents: Components = {
 	strong({ children }) {
 		return <strong className="font-semibold text-white">{children}</strong>;
 	},
-	// Only a web link is a link: the window hands it to the browser. Any other (a relative
-	// path, an unsafe link that was emptied) would load in the window, in place of the app.
-	a({ href, children }) {
-		return /^https?:\/\//i.test(href ?? "") ? <a href={href}>{children}</a> : <>{children}</>;
+	a({ href = "", title, children }) {
+		if (isWebLink(href)) {
+			return (
+				<a href={href} title={title}>
+					{children}
+				</a>
+			);
+		}
+		// No link, but it still says where it pointed.
+		return (
+			<>
+				{children}
+				{href && ` (${href})`}
+			</>
+		);
 	},
 	blockquote({ children }) {
 		return (
