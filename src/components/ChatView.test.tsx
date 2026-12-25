@@ -92,12 +92,13 @@ describe('ChatView', () => {
     expect(screen.queryByText('thinking...')).not.toBeInTheDocument();
   });
 
-  it('stops saying thinking after a failed turn', () => {
+  it('says neither after a failed turn, next to what streamed', () => {
     useChatsStore.setState({ currentChat: chat, isSending: false, streamingChatId: 'c1', streamingBlocks: [{ type: 'thinking', text: 'hm' }] });
 
     render(<ChatView />);
 
-    expect(screen.getByText('typing...')).toBeInTheDocument();
+    expect(screen.getByText('hm')).toBeInTheDocument();
+    expect(screen.queryByText('typing...')).not.toBeInTheDocument();
     expect(screen.queryByText('thinking...')).not.toBeInTheDocument();
   });
 

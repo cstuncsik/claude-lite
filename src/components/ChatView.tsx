@@ -433,7 +433,7 @@ export default function ChatView() {
 							<div className="w-full min-w-0 rounded-2xl px-5 py-3 bg-slate-800/80 backdrop-blur text-slate-100 border border-slate-700/50 shadow-lg">
 								<div className="flex items-center gap-2 mb-2 pb-2 border-b border-slate-700/50">
 									<svg
-										className="w-5 h-5 text-orange-300 animate-pulse"
+										className={`w-5 h-5 text-orange-300 ${isSending ? "animate-pulse" : ""}`}
 										fill="none"
 										stroke="currentColor"
 										viewBox="0 0 24 24"
@@ -448,11 +448,14 @@ export default function ChatView() {
 									<span className="text-xs font-semibold text-teal-400 uppercase tracking-wider">
 										Claude
 									</span>
-									<span className="text-xs text-teal-500">
-										{isSending && streamingBlocks[streamingBlocks.length - 1]?.type === "thinking"
-											? "thinking..."
-											: "typing..."}
-									</span>
+									{/* A failed turn keeps its box, but it is no longer running. */}
+									{isSending && (
+										<span className="text-xs text-teal-500">
+											{streamingBlocks[streamingBlocks.length - 1]?.type === "thinking"
+												? "thinking..."
+												: "typing..."}
+										</span>
+									)}
 								</div>
 								<Blocks blocks={streamingBlocks} />
 								{permissions.map((request) => (
