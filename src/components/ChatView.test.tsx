@@ -38,6 +38,19 @@ describe('ChatView', () => {
     expect(screen.queryByText('ignored when blocks exist')).not.toBeInTheDocument();
   });
 
+  it('makes only a web link a link, so that no click reloads the app in the window', () => {
+    const content = 'See [the docs](https://example.com/docs), [the readme](README.md), [nothing]() and [mail](mailto:a@example.com).';
+    useChatsStore.setState({
+      currentChat: chat,
+      messages: [{ id: 'm', chat_id: 'c1', role: 'assistant', content, created_at: '' }],
+    });
+
+    render(<ChatView />);
+
+    expect(screen.getAllByRole('link').map((link) => link.getAttribute('href'))).toEqual(['https://example.com/docs']);
+    expect(screen.getByText(/the readme, nothing and mail\./)).toBeInTheDocument();
+  });
+
   it('shows stored thinking collapsed, above the answer', () => {
     const blocks: Block[] = [{ type: 'thinking', text: 'Ben has the dog.' }, { type: 'text', text: 'Ann owns the fish.' }];
     useChatsStore.setState({

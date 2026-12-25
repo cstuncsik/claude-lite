@@ -33,11 +33,30 @@ fn title(profile_name: &str) -> String {
 /// Whether a window may load the page: only the app's own. `dev_url` is where the dev server
 /// serves it.
 fn is_app_url(url: &Url, dev_url: Option<&Url>) -> bool {
-    match (url.scheme(), url.host_str()) {
-        // The built app's pages: the first on macOS and Linux, the second on Windows.
-        ("tauri", Some("localhost")) | ("http" | "https", Some("tauri.localhost")) => true,
-        _ => dev_url.is_some_and(|dev_url| url.origin() == dev_url.origin()),
+    // The built app is served under the first name on macOS and Linux and under the second on
+    // Windows. Where an OS does not serve it, the name is whatever answers on this machine, as
+    // it is with a port anywhere.
+    let built = url.port().is_none()
+        && match (url.scheme(), url.host_str()) {
+            ("tauri", Some("localhost")) => !cfg!(windows),
+            ("http" | "https", Some("tauri.localhost")) => cfg!(windows),
+            _ => false,
+        };
+    let served = built || dev_url.is_some_and(|dev_url| url.origin() == dev_url.origin());
+    // The app is one page. Another path is a relative link in an answer.
+    served && matches!(url.path(), "" | "/" | "/index.html")
+}
+
+/// Whether the window loads the page. A web link in an answer goes to `browser`: followed
+/// here, its page would take the app's place in the window.
+fn navigate(url: &Url, dev_url: Option<&Url>, browser: impl FnOnce(&Url)) -> bool {
+    if is_app_url(url, dev_url) {
+        return true;
     }
+    if matches!(url.scheme(), "http" | "https") {
+        browser(url);
+    }
+    false
 }
 
 /// How far a new window opens from the one before it, down and to the right.
@@ -85,15 +104,9 @@ pub async fn open<R: Runtime>(
             .title(title(&profile.name))
             .inner_size(800.0, 600.0)
             .on_navigation(move |url| {
-                if is_app_url(url, dev_url.as_ref()) {
-                    return true;
-                }
-                // A link in an answer goes to the browser. Followed here, its page would take
-                // the app's place in the window.
-                if matches!(url.scheme(), "http" | "https") {
+                navigate(url, dev_url.as_ref(), |url| {
                     let _ = handle.opener().open_url(url.as_str(), None::<&str>);
-                }
-                false
+                })
             });
         if let Some((x, y)) = next_place(app) {
             window = window.position(x, y);
@@ -199,28 +212,61 @@ mod tests {
     use super::*;
     use crate::testing::Temp;
 
+    fn url(text: &str) -> Url {
+        Url::parse(text).unwrap()
+    }
+
+    /// Where this OS serves the built app, and where another OS does: here that name is
+    /// whatever answers on this machine.
+    const BUILT: (&str, &str) = if cfg!(windows) {
+        ("http://tauri.localhost", "tauri://localhost")
+    } else {
+        ("tauri://localhost", "http://tauri.localhost")
+    };
+
     #[test]
-    fn a_window_loads_only_the_apps_own_pages() {
-        let url = |text: &str| Url::parse(text).unwrap();
+    fn a_window_loads_only_the_apps_own_page() {
+        let (built, elsewhere) = BUILT;
         let dev = url("http://localhost:1420/");
-        for own in ["tauri://localhost/", "tauri://localhost/index.html", "http://tauri.localhost/", "https://tauri.localhost/x"] {
-            assert!(is_app_url(&url(own), None), "{own}");
+        for own in [built.to_string(), format!("{built}/"), format!("{built}/index.html")] {
+            assert!(is_app_url(&url(&own), None), "{own}");
         }
-        assert!(is_app_url(&url("http://localhost:1420/src/main.tsx"), Some(&dev)));
+        assert!(is_app_url(&url("http://localhost:1420/"), Some(&dev)));
         for other in [
-            "https://example.com/",
-            "http://localhost:1420/",
-            "http://localhost:3000/",
-            "tauri://example.com/",
-            "https://tauri.localhost.example.com/",
-            "file:///etc/passwd",
-            "javascript:alert(1)",
-            "data:text/html,x",
+            format!("{elsewhere}/"),
+            format!("{built}:8080/"),
+            // A relative link in an answer.
+            format!("{built}/README.md"),
+            "http://tauri.localhost:8080/".to_string(),
+            "https://example.com/".to_string(),
+            "http://localhost:1420/".to_string(),
+            "tauri://example.com/".to_string(),
+            "https://tauri.localhost.example.com/".to_string(),
+            "file:///etc/passwd".to_string(),
+            "javascript:alert(1)".to_string(),
+            "data:text/html,x".to_string(),
         ] {
-            assert!(!is_app_url(&url(other), None), "{other}");
+            assert!(!is_app_url(&url(&other), None), "{other}");
         }
-        assert!(!is_app_url(&url("http://localhost:3000/"), Some(&dev)));
-        assert!(!is_app_url(&url("https://localhost:1420/"), Some(&dev)));
+        for other in ["http://localhost:3000/", "https://localhost:1420/", "http://localhost:1420/README.md"] {
+            assert!(!is_app_url(&url(other), Some(&dev)), "{other}");
+        }
+    }
+
+    #[test]
+    fn a_link_goes_to_the_browser_and_the_window_stays_on_the_app() {
+        let navigated = |to: &str| {
+            let mut opened = None;
+            let loads = navigate(&url(to), None, |url| opened = Some(url.to_string()));
+            (loads, opened)
+        };
+
+        assert_eq!(navigated(BUILT.0), (true, None));
+        assert_eq!(navigated("https://example.com/a"), (false, Some("https://example.com/a".to_string())));
+        assert_eq!(navigated("http://tauri.localhost:8080/"), (false, Some("http://tauri.localhost:8080/".to_string())));
+        // Neither loaded nor handed on: only a web link is the browser's.
+        assert_eq!(navigated("file:///etc/passwd"), (false, None));
+        assert_eq!(navigated(&format!("{}/README.md", BUILT.0)), (false, None));
     }
 
     #[test]

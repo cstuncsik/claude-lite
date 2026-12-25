@@ -47,6 +47,11 @@ const markdownComponents: Components = {
 	strong({ children }) {
 		return <strong className="font-semibold text-white">{children}</strong>;
 	},
+	// Only a web link is a link: the window hands it to the browser. Any other (a relative
+	// path, an unsafe link that was emptied) would load in the window, in place of the app.
+	a({ href, children }) {
+		return /^https?:\/\//i.test(href ?? "") ? <a href={href}>{children}</a> : <>{children}</>;
+	},
 	blockquote({ children }) {
 		return (
 			<blockquote className="border-l-4 border-orange-400 pl-4 italic my-4 text-teal-300">
