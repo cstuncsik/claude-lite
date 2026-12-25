@@ -3,7 +3,7 @@ import type { Profile } from '../lib/types';
 
 vi.mock('../lib/tauri', () => ({
   listProfiles: vi.fn(),
-  activeProfile: vi.fn(),
+  windowProfile: vi.fn(),
   openProfile: vi.fn(),
   createProfile: vi.fn(),
   deleteProfile: vi.fn(),
@@ -40,14 +40,14 @@ beforeEach(() => {
 describe('useProfilesStore', () => {
   it('init loads the profiles, the active one and its status', async () => {
     vi.mocked(api.listProfiles).mockResolvedValue([home, work]);
-    vi.mocked(api.activeProfile).mockResolvedValue('work');
+    vi.mocked(api.windowProfile).mockResolvedValue('work');
 
     await useProfilesStore.getState().init();
 
     const s = useProfilesStore.getState();
     expect(s.profiles).toEqual([home, work]);
     expect(s.currentId).toBe('work');
-    expect(api.profileStatus).toHaveBeenCalledWith('work');
+    expect(api.profileStatus).toHaveBeenCalledWith();
     expect(s.status).toEqual({ loggedIn: true });
   });
 
@@ -92,7 +92,7 @@ describe('useProfilesStore', () => {
     expect(useProfilesStore.getState().profiles).toEqual([home]);
 
     useProfilesStore.setState({ profiles: [home, work] });
-    await useProfilesStore.getState().remove('work');
+    await useProfilesStore.getState().remove();
     expect(useProfilesStore.getState().profiles).toEqual([home, work]);
   });
 
@@ -168,9 +168,9 @@ describe('useProfilesStore', () => {
   it('remove asks the backend to delete and opens no window', async () => {
     useProfilesStore.setState({ profiles: [home, work], currentId: 'work' });
 
-    await useProfilesStore.getState().remove('work');
+    await useProfilesStore.getState().remove();
 
-    expect(api.deleteProfile).toHaveBeenCalledWith('work');
+    expect(api.deleteProfile).toHaveBeenCalledWith();
     expect(api.openProfile).not.toHaveBeenCalled();
   });
 
@@ -178,9 +178,9 @@ describe('useProfilesStore', () => {
     useProfilesStore.setState({ profiles: [home], currentId: 'home' });
     vi.mocked(api.deleteProfile).mockRejectedValue('Cannot delete the only profile');
 
-    await useProfilesStore.getState().remove('home');
+    await useProfilesStore.getState().remove();
 
-    expect(api.deleteProfile).toHaveBeenCalledWith('home');
+    expect(api.deleteProfile).toHaveBeenCalledWith();
     expect(useProfilesStore.getState().error).toBe('Cannot delete the only profile');
     expect(useProfilesStore.getState().profiles).toEqual([home]);
   });
@@ -209,7 +209,7 @@ describe('useProfilesStore', () => {
       vi.mocked(api.getMcpConfig).mockResolvedValue(text);
 
       expect(await useProfilesStore.getState().loadMcpConfig()).toBe(text);
-      expect(api.getMcpConfig).toHaveBeenCalledWith('home');
+      expect(api.getMcpConfig).toHaveBeenCalledWith();
     });
 
     it('loads nothing and shows the error when reading fails', async () => {
@@ -223,7 +223,7 @@ describe('useProfilesStore', () => {
       vi.mocked(api.saveMcpConfig).mockResolvedValue(undefined);
 
       expect(await useProfilesStore.getState().saveMcpConfig(text)).toBe(true);
-      expect(api.saveMcpConfig).toHaveBeenCalledWith('home', text);
+      expect(api.saveMcpConfig).toHaveBeenCalledWith(text);
     });
 
     it('clears the chats\' server warnings after a save', async () => {

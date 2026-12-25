@@ -28,6 +28,16 @@ pub fn check_folder(folder: &Path, data_dir: &Path) -> Result<()> {
     Ok(())
 }
 
+/// Refuses a project of another profile than the window's: the id comes from the page.
+pub(super) async fn own_project(state: &AppState, window_label: &str, project_id: &str) -> Result<()> {
+    if db::project_profile_id(&state.db, project_id).await? != windows::profile_of(window_label)? {
+        return Err(AppError {
+            message: "This project belongs to another profile".to_string(),
+        });
+    }
+    Ok(())
+}
+
 #[tauri::command]
 pub async fn list_projects(
     window: WebviewWindow,
@@ -50,16 +60,23 @@ pub async fn create_project(
 }
 
 #[tauri::command]
-pub async fn get_project(state: State<'_, AppState>, project_id: String) -> Result<Project> {
+pub async fn get_project(
+    window: WebviewWindow,
+    state: State<'_, AppState>,
+    project_id: String,
+) -> Result<Project> {
+    own_project(&state, window.label(), &project_id).await?;
     let project = db::get_project(&state.db, &project_id).await?;
     Ok(project)
 }
 
 #[tauri::command]
 pub async fn get_project_settings(
+    window: WebviewWindow,
     state: State<'_, AppState>,
     project_id: String,
 ) -> Result<ProjectSettings> {
+    own_project(&state, window.label(), &project_id).await?;
     let project = db::get_project(&state.db, &project_id).await?;
     let settings: ProjectSettings = serde_json::from_str(&project.settings_json)?;
     Ok(settings)
@@ -67,10 +84,12 @@ pub async fn get_project_settings(
 
 #[tauri::command]
 pub async fn update_project_settings(
+    window: WebviewWindow,
     state: State<'_, AppState>,
     project_id: String,
     settings: ProjectSettings,
 ) -> Result<()> {
+    own_project(&state, window.label(), &project_id).await?;
     if let Some(folder) = &settings.folder {
         check_folder(Path::new(folder), state.data_dir())?;
     }
@@ -79,7 +98,12 @@ pub async fn update_project_settings(
 }
 
 #[tauri::command]
-pub async fn delete_project(state: State<'_, AppState>, project_id: String) -> Result<()> {
+pub async fn delete_project(
+    window: WebviewWindow,
+    state: State<'_, AppState>,
+    project_id: String,
+) -> Result<()> {
+    own_project(&state, window.label(), &project_id).await?;
     db::delete_project(&state.db, &project_id).await?;
     Ok(())
 }
@@ -90,9 +114,11 @@ pub async fn delete_project(state: State<'_, AppState>, project_id: String) -> R
 #[tauri::command]
 pub async fn pick_project_folder(
     app: AppHandle,
+    window: WebviewWindow,
     state: State<'_, AppState>,
     project_id: String,
 ) -> Result<Option<Project>> {
+    own_project(&state, window.label(), &project_id).await?;
     let Some(folder) = app.dialog().file().blocking_pick_folder() else {
         return Ok(None);
     };
@@ -109,9 +135,25 @@ pub async fn pick_project_folder(
 mod tests {
     use super::*;
 
+    #[tokio::test]
+    async fn a_project_is_reached_only_from_its_own_profiles_window() {
+        let (state, _temp) = crate::testing::state().await;
+        let home = db::list_profiles(&state.db).await.unwrap().remove(0).id;
+        let work = db::create_profile(&state.db, "Work", "subscription").await.unwrap().id;
+        let project = db::create_project(&state.db, &work, "P".to_string()).await.unwrap().id;
+
+        own_project(&state, &windows::label(&work), &project).await.unwrap();
+
+        let message = own_project(&state, &windows::label(&home), &project).await.unwrap_err().message;
+        assert_eq!(message, "This project belongs to another profile");
+        let message = own_project(&state, "main", &project).await.unwrap_err().message;
+        assert_eq!(message, "This window does not belong to a profile");
+        assert!(own_project(&state, &windows::label(&work), "nope").await.is_err());
+    }
+
     #[test]
     fn a_folder_that_holds_the_app_data_or_sits_in_it_is_refused() {
-        let temp = std::env::temp_dir().join(format!("claude-lite-test-{}", uuid::Uuid::new_v4()));
+        let temp = crate::testing::Temp::new();
         let home = temp.join("home");
         let data_dir = home.join("Library/Application Support/claude-lite");
         std::fs::create_dir_all(data_dir.join("profiles/p1")).unwrap();
@@ -134,6 +176,5 @@ mod tests {
             std::os::unix::fs::symlink(&data_dir, temp.join("data")).unwrap();
             check_folder(&home, &temp.join("data")).expect_err("the data dir behind a link");
         }
-        std::fs::remove_dir_all(temp).ok();
     }
 }

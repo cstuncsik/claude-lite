@@ -196,6 +196,16 @@ pub async fn get_project(pool: &SqlitePool, project_id: &str) -> Result<Project>
     Ok(project)
 }
 
+/// The profile a project belongs to.
+pub async fn project_profile_id(pool: &SqlitePool, project_id: &str) -> Result<String> {
+    let id = sqlx::query_scalar("SELECT profile_id FROM projects WHERE id = ?")
+        .bind(project_id)
+        .fetch_one(pool)
+        .await?;
+
+    Ok(id)
+}
+
 pub async fn update_project_settings(
     pool: &SqlitePool,
     project_id: &str,
@@ -393,14 +403,12 @@ pub async fn list_messages(pool: &SqlitePool, chat_id: &str) -> Result<Vec<Messa
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    fn temp_db() -> PathBuf {
-        std::env::temp_dir().join(format!("claude-lite-test-{}.db", uuid::Uuid::new_v4()))
-    }
+    use crate::testing::Temp;
 
     #[tokio::test]
     async fn profiles_scope_projects_and_chats_and_cascade_on_delete() {
-        let path = temp_db();
+        let temp = Temp::new();
+        let path = temp.join("claude.db");
         let pool = init_db(path.clone()).await.unwrap();
 
         let profiles = list_profiles(&pool).await.unwrap();
@@ -444,12 +452,12 @@ mod tests {
         let pool = init_db(path.clone()).await.unwrap();
         assert_eq!(list_profiles(&pool).await.unwrap().len(), 1);
         pool.close().await;
-        std::fs::remove_file(path).ok();
     }
 
     #[tokio::test]
     async fn a_chat_keeps_the_folder_its_project_had_when_it_was_created() {
-        let path = temp_db();
+        let temp = Temp::new();
+        let path = temp.join("claude.db");
         let pool = init_db(path.clone()).await.unwrap();
         let profile = &list_profiles(&pool).await.unwrap()[0].id;
         let project = create_project(&pool, profile, "P".to_string()).await.unwrap();
@@ -480,12 +488,12 @@ mod tests {
         assert_eq!(list_messages(&pool, &chat.id).await.unwrap()[0].blocks, message.blocks);
 
         pool.close().await;
-        std::fs::remove_file(path).ok();
     }
 
     #[tokio::test]
     async fn default_profile_adopts_chats_from_before_profiles_existed() {
-        let path = temp_db();
+        let temp = Temp::new();
+        let path = temp.join("claude.db");
         let legacy = SqlitePool::connect(&format!("sqlite:{}?mode=rwc", path.display()))
             .await
             .unwrap();
@@ -517,6 +525,5 @@ mod tests {
         create_message(&pool, Message::new_assistant("old".to_string(), "hey".to_string())).await.unwrap();
         assert_eq!(list_messages(&pool, "old").await.unwrap().len(), 2);
         pool.close().await;
-        std::fs::remove_file(path).ok();
     }
 }

@@ -3,6 +3,8 @@ mod db;
 mod engine;
 mod error;
 mod state;
+#[cfg(test)]
+mod testing;
 mod windows;
 
 use state::AppState;
@@ -28,12 +30,7 @@ pub fn run() {
             tauri::async_runtime::block_on(async move {
                 let pool = db::init_db(db_path.clone()).await
                     .unwrap_or_else(|e| panic!("Failed to initialize database at {:?}: {}", db_path, e));
-                app_handle.manage(AppState {
-                    db: pool,
-                    profiles_dir: app_dir.join("profiles"),
-                    answers: Default::default(),
-                    deleting: Default::default(),
-                });
+                app_handle.manage(AppState::new(pool, app_dir.join("profiles")));
                 let args: Vec<String> = std::env::args().collect();
                 if let Err(e) = windows::open_for_args(&app_handle, &args).await {
                     windows::report(&app_handle, &e.message, true);
@@ -44,7 +41,7 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             commands::list_profiles,
-            commands::active_profile,
+            commands::window_profile,
             commands::create_profile,
             commands::open_profile,
             commands::set_profile_api_key,

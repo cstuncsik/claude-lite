@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useId, useRef, useState } from 'react';
 import { useProfilesStore } from '../store/profiles';
 import type { AuthKind } from '../lib/types';
 
@@ -7,7 +7,7 @@ const field =
 const smallButton =
   'px-2 py-1 text-xs rounded-lg border border-teal-600 text-teal-200 hover:bg-slate-700/50 hover:text-white disabled:opacity-50 cursor-pointer disabled:cursor-default transition-colors';
 
-export default function ProfileSwitcher() {
+export default function ProfilePanel() {
   const {
     profiles, currentId, status, isBusy, error,
     init, open, create, remove, login, setApiKey, loadMcpConfig, saveMcpConfig,
@@ -15,8 +15,12 @@ export default function ProfileSwitcher() {
   const [showNew, setShowNew] = useState(false);
   const [name, setName] = useState('');
   const [authKind, setAuthKind] = useState<AuthKind>('subscription');
+  // The new profile's key and this profile's replacement key: two fields, never one value.
+  const [newKey, setNewKey] = useState('');
   const [apiKey, setApiKeyInput] = useState('');
   const [confirmDelete, setConfirmDelete] = useState(false);
+  const deleteToggleRef = useRef<HTMLButtonElement>(null);
+  const deleteQuestionId = useId();
   const [picked, setPicked] = useState('');
   // The MCP editor's text. Null while the editor is closed.
   const [mcpText, setMcpText] = useState<string | null>(null);
@@ -37,11 +41,22 @@ export default function ProfileSwitcher() {
   const handleCreate = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!name.trim()) return;
-    if (await create(name, authKind, authKind === 'api_key' ? apiKey : undefined)) {
+    if (await create(name, authKind, authKind === 'api_key' ? newKey : undefined)) {
       setName('');
-      setApiKeyInput('');
+      setNewKey('');
       setShowNew(false);
     }
+  };
+
+  const toggleNew = () => {
+    // A key typed into a form that is closed is not kept.
+    setNewKey('');
+    setShowNew(!showNew);
+  };
+
+  const cancelDelete = () => {
+    setConfirmDelete(false);
+    deleteToggleRef.current?.focus();
   };
 
   const handleSaveKey = async (e: React.FormEvent) => {
@@ -85,7 +100,7 @@ export default function ProfileSwitcher() {
           {current?.name}
         </span>
         <button
-          onClick={() => setShowNew(!showNew)}
+          onClick={toggleNew}
           className="text-teal-400 hover:text-white hover:bg-slate-700/50 rounded-lg p-1.5 transition-all cursor-pointer"
           title="New profile"
           aria-label="New profile"
@@ -140,8 +155,8 @@ export default function ProfileSwitcher() {
             <input
               aria-label="API key"
               type="password"
-              value={apiKey}
-              onChange={(e) => setApiKeyInput(e.target.value)}
+              value={newKey}
+              onChange={(e) => setNewKey(e.target.value)}
               placeholder="sk-ant-..."
               className={field}
             />
@@ -195,9 +210,11 @@ export default function ProfileSwitcher() {
             >
               MCP servers
             </button>
-            {profiles.length > 1 && !confirmDelete && (
+            {profiles.length > 1 && (
               <button
-                onClick={() => setConfirmDelete(true)}
+                ref={deleteToggleRef}
+                onClick={() => (confirmDelete ? cancelDelete() : setConfirmDelete(true))}
+                aria-expanded={confirmDelete}
                 className="text-teal-500 hover:text-red-300 cursor-pointer transition-colors"
               >
                 Delete profile
@@ -246,12 +263,21 @@ export default function ProfileSwitcher() {
           )}
 
           {profiles.length > 1 && confirmDelete && (
-            <div className="flex flex-wrap items-center gap-2">
-              <span className="w-full text-red-300 break-words">Delete "{current.name}" and its chats?</span>
-              <button onClick={() => remove(current.id)} disabled={isBusy} className={smallButton}>
+            // Read out with the button the focus lands on. Escape is the same as Cancel.
+            <div
+              role="group"
+              aria-labelledby={deleteQuestionId}
+              onKeyDown={(e) => e.key === 'Escape' && cancelDelete()}
+              className="flex flex-wrap items-center gap-2"
+            >
+              <span id={deleteQuestionId} className="w-full text-red-300 break-words">
+                Delete "{current.name}" and its chats?
+              </span>
+              <button onClick={() => remove()} disabled={isBusy} className={smallButton}>
                 Delete
               </button>
-              <button onClick={() => setConfirmDelete(false)} className={smallButton}>
+              {/* The focus starts on the answer that changes nothing. */}
+              <button autoFocus onClick={cancelDelete} className={smallButton}>
                 Cancel
               </button>
             </div>

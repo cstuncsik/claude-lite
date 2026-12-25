@@ -8,14 +8,34 @@ use serde_json::{json, Value};
 use std::path::Path;
 use tauri::{AppHandle, Emitter, State, WebviewWindow};
 
-fn store_api_key(profile_id: &str, api_key: &str) -> Result<()> {
-    let api_key = api_key.trim();
-    if api_key.is_empty() {
-        return Err(AppError {
+/// The key without the space around it. Refuses an empty one.
+fn checked_key(api_key: &str) -> Result<&str> {
+    match api_key.trim() {
+        "" => Err(AppError {
             message: "API key is empty".to_string(),
-        });
+        }),
+        api_key => Ok(api_key),
     }
-    Ok(api_key_entry(profile_id)?.set_password(api_key)?)
+}
+
+fn store_api_key(profile_id: &str, api_key: &str) -> Result<()> {
+    Ok(api_key_entry(profile_id)?.set_password(checked_key(api_key)?)?)
+}
+
+/// Creates the profile and stores what it signs in with. A profile whose key could not be
+/// stored is not left behind.
+async fn create_with(
+    pool: &sqlx::SqlitePool,
+    name: &str,
+    auth_kind: &str,
+    store: impl FnOnce(&Profile) -> Result<()>,
+) -> Result<Profile> {
+    let profile = db::create_profile(pool, name, auth_kind).await?;
+    if let Err(e) = store(&profile) {
+        db::delete_profile(pool, &profile.id).await?;
+        return Err(e);
+    }
+    Ok(profile)
 }
 
 #[tauri::command]
@@ -25,7 +45,7 @@ pub async fn list_profiles(state: State<'_, AppState>) -> Result<Vec<Profile>> {
 
 /// The profile of the window that asks.
 #[tauri::command]
-pub fn active_profile(window: WebviewWindow) -> Result<String> {
+pub fn window_profile(window: WebviewWindow) -> Result<String> {
     windows::profile_of(window.label())
 }
 
@@ -43,13 +63,18 @@ pub async fn create_profile(
             message: "Profile name is empty".to_string(),
         });
     }
-    let profile = db::create_profile(&state.db, name, &auth_kind).await?;
-    // Every window lists the profiles. Before the key is stored: the profile exists from here
-    // on, also when the key is refused.
-    let _ = app.emit("profiles_changed", ());
-    if let Some(api_key) = api_key.filter(|_| auth_kind == "api_key") {
-        store_api_key(&profile.id, &api_key)?;
+    let api_key = api_key.filter(|_| auth_kind == "api_key");
+    // Before the profile is made: a blank key is the refusal that needs no keychain.
+    if let Some(api_key) = &api_key {
+        checked_key(api_key)?;
     }
+    let profile = create_with(&state.db, name, &auth_kind, |profile| match &api_key {
+        Some(api_key) => store_api_key(&profile.id, api_key),
+        None => Ok(()),
+    })
+    .await?;
+    // Every window lists the profiles.
+    let _ = app.emit("profiles_changed", ());
     Ok(profile)
 }
 
@@ -68,10 +93,11 @@ pub async fn open_profile(
 
 #[tauri::command]
 pub async fn set_profile_api_key(
+    window: WebviewWindow,
     state: State<'_, AppState>,
-    profile_id: String,
     api_key: String,
 ) -> Result<()> {
+    let profile_id = windows::profile_of(window.label())?;
     db::get_profile(&state.db, &profile_id).await?;
     store_api_key(&profile_id, &api_key)
 }
@@ -88,35 +114,51 @@ async fn deletable(pool: &sqlx::SqlitePool, profile_id: &str) -> Result<(Profile
     }
 }
 
-/// Closes the profile's window, then removes the profile. Refuses the only profile.
+/// Resolves once none of the profile's CLI runs is left.
+async fn runs_ended(state: &AppState, profile_id: &str) {
+    while state.is_running(profile_id) {
+        tokio::time::sleep(super::chat::WINDOW_CHECK).await;
+    }
+}
+
+/// Closes the window's profile's window, then removes the profile. Refuses the only profile.
 #[tauri::command]
 pub async fn delete_profile(
     app: AppHandle,
+    window: WebviewWindow,
     state: State<'_, AppState>,
-    profile_id: String,
 ) -> Result<()> {
+    let profile_id = windows::profile_of(window.label())?;
     // Two windows deleting their own profiles must not both find the other one still there.
     let _deleting = state.deleting.lock().await;
     let (profile, takeover) = deletable(&state.db, &profile_id).await?;
     // First, so the window's turns end before its config dir goes.
     windows::close(&app, &state.db, &profile_id, &takeover).await?;
-    // ponytail: waits out a few of the turns' window checks instead of counting the window's
-    // turns. Count them if a CLI process is ever seen to outlive this.
-    tokio::time::sleep(super::chat::WINDOW_CHECK * 3).await;
-    // Only a profile's own window offers the delete, and it is gone by now: nothing else would
-    // show a failure.
-    // With the name: the dialog is on no window, and this profile's is closed by now.
-    remove_profile(&state, &profile).await.inspect_err(|e| {
+    // They end within a window check of the close.
+    runs_ended(&state, &profile_id).await;
+    // The delete was asked for in the profile's own window, and it is gone by now: nothing else
+    // would show what went wrong. With the name: the dialog is on no window.
+    let logged_out = remove_profile(&state, &profile).await.inspect_err(|e| {
         windows::report(&app, &format!("Could not delete profile \"{}\": {}", profile.name, e.message), false)
     })?;
+    if !logged_out {
+        let name = &profile.name;
+        windows::report(
+            &app,
+            &format!("Profile \"{name}\" is deleted, but logging it out did not work: its login may still be in the keychain."),
+            false,
+        );
+    }
     let _ = app.emit("profiles_changed", ());
     Ok(())
 }
 
-/// Removes the profile with its chats, its stored key or login, and its CLI config dir.
-async fn remove_profile(state: &AppState, profile: &Profile) -> Result<()> {
+/// Removes the profile with its chats, its stored key or login, and its CLI config dir. False
+/// when the CLI's logout failed or took too long: the profile is removed all the same.
+async fn remove_profile(state: &AppState, profile: &Profile) -> Result<bool> {
     let profile_id = &profile.id;
     let config_dir = state.config_dir(profile_id);
+    let mut logged_out = true;
     if profile.auth_kind == "subscription" && config_dir.exists() {
         // Best effort: drops the CLI's own keychain entry for this config dir. With a limit: a
         // delete holds the lock that every window open waits for.
@@ -124,7 +166,8 @@ async fn remove_profile(state: &AppState, profile: &Profile) -> Result<()> {
             config_dir: config_dir.clone(),
             api_key: None,
         };
-        let _ = tokio::time::timeout(std::time::Duration::from_secs(30), engine::logout(&profile)).await;
+        let logout = tokio::time::timeout(std::time::Duration::from_secs(30), engine::logout(&profile)).await;
+        logged_out = matches!(logout, Ok(Ok(())));
     }
     match api_key_entry(profile_id)?.delete_credential() {
         Ok(()) | Err(keyring::Error::NoEntry) => {}
@@ -134,12 +177,14 @@ async fn remove_profile(state: &AppState, profile: &Profile) -> Result<()> {
         Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e.into()),
         _ => {}
     }
-    Ok(db::delete_profile(&state.db, profile_id).await?)
+    db::delete_profile(&state.db, profile_id).await?;
+    Ok(logged_out)
 }
 
 /// The CLI's `auth status` JSON for the profile (`loggedIn`, `authMethod`, account fields).
 #[tauri::command]
-pub async fn profile_status(state: State<'_, AppState>, profile_id: String) -> Result<Value> {
+pub async fn profile_status(window: WebviewWindow, state: State<'_, AppState>) -> Result<Value> {
+    let profile_id = windows::profile_of(window.label())?;
     match state.engine_profile(&profile_id).await {
         Ok(profile) => engine::auth_status(&profile).await,
         // An API key profile that has no key yet.
@@ -152,14 +197,17 @@ pub async fn profile_status(state: State<'_, AppState>, profile_id: String) -> R
 
 /// Runs the CLI's browser login for a subscription profile and returns the new status.
 #[tauri::command]
-pub async fn login_profile(state: State<'_, AppState>, profile_id: String) -> Result<Value> {
+pub async fn login_profile(window: WebviewWindow, state: State<'_, AppState>) -> Result<Value> {
+    let profile_id = windows::profile_of(window.label())?;
     let profile = state.engine_profile(&profile_id).await?;
     if profile.api_key.is_some() {
         return Err(AppError {
             message: "This profile uses an API key, not a login".to_string(),
         });
     }
-    engine::login(&profile).await?;
+    // Ends with its window, and a delete of the profile waits for it, as for a turn.
+    let _running = state.run_as(&profile_id);
+    super::chat::until_closed(super::chat::is_open(&window), engine::login(&profile)).await?;
     engine::auth_status(&profile).await
 }
 
@@ -261,7 +309,8 @@ fn write_mcp_config(config_dir: &Path, text: &str) -> Result<()> {
 
 /// The profile's MCP servers as JSON text, for the editor.
 #[tauri::command]
-pub async fn get_mcp_config(state: State<'_, AppState>, profile_id: String) -> Result<String> {
+pub async fn get_mcp_config(window: WebviewWindow, state: State<'_, AppState>) -> Result<String> {
+    let profile_id = windows::profile_of(window.label())?;
     // Looking the id up first keeps a made-up id out of the path.
     db::get_profile(&state.db, &profile_id).await?;
     read_mcp_config(&state.config_dir(&profile_id))
@@ -269,10 +318,11 @@ pub async fn get_mcp_config(state: State<'_, AppState>, profile_id: String) -> R
 
 #[tauri::command]
 pub async fn save_mcp_config(
+    window: WebviewWindow,
     state: State<'_, AppState>,
-    profile_id: String,
     config: String,
 ) -> Result<()> {
+    let profile_id = windows::profile_of(window.label())?;
     db::get_profile(&state.db, &profile_id).await?;
     write_mcp_config(&state.config_dir(&profile_id), &config)
 }
@@ -280,6 +330,48 @@ pub async fn save_mcp_config(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::testing::{self, Temp};
+
+    #[tokio::test]
+    async fn a_delete_waits_for_the_profiles_runs_and_not_for_another_profiles() {
+        let (state, _temp) = testing::state().await;
+        let _other = state.run_as("home");
+        let turn = state.run_as("work");
+        let mut ended = std::pin::pin!(runs_ended(&state, "work"));
+
+        let waited = tokio::time::timeout(crate::commands::chat::WINDOW_CHECK * 3, &mut ended).await;
+        assert!(waited.is_err(), "the delete went on while a turn of the profile ran");
+
+        drop(turn);
+        tokio::time::timeout(std::time::Duration::from_secs(1), ended).await.expect("the delete never went on");
+    }
+
+    #[tokio::test]
+    async fn a_profile_whose_key_could_not_be_stored_is_not_left_behind() {
+        let (state, _temp) = testing::state().await;
+        let names = || async {
+            let profiles = db::list_profiles(&state.db).await.unwrap();
+            profiles.into_iter().map(|profile| profile.name).collect::<Vec<_>>()
+        };
+        let before = names().await;
+
+        let refused = |_: &Profile| Err(AppError { message: "The keychain is locked".to_string() });
+        let message = create_with(&state.db, "Work", "api_key", refused).await.unwrap_err().message;
+        assert_eq!(message, "The keychain is locked");
+        assert_eq!(names().await, before);
+
+        // The name is free again, and a stored key keeps the profile.
+        let work = create_with(&state.db, "Work", "api_key", |_| Ok(())).await.unwrap();
+        assert_eq!(db::get_profile(&state.db, &work.id).await.unwrap().name, "Work");
+    }
+
+    #[test]
+    fn a_key_is_stored_without_the_space_around_it_and_a_blank_one_is_refused() {
+        assert_eq!(checked_key(" sk-test\n").unwrap(), "sk-test");
+        for blank in ["", " ", "\n\t"] {
+            assert_eq!(checked_key(blank).unwrap_err().message, "API key is empty");
+        }
+    }
 
     // Stands in every value slot of the refused configs: no message may repeat it.
     const SECRET: &str = "s3cret-value";
@@ -296,14 +388,10 @@ mod tests {
         message
     }
 
-    fn temp_dir() -> std::path::PathBuf {
-        std::env::temp_dir().join(format!("claude-lite-test-{}", uuid::Uuid::new_v4()))
-    }
-
     #[tokio::test]
     async fn a_profile_can_be_deleted_only_while_another_one_remains() {
-        let path = temp_dir().with_extension("db");
-        let pool = db::init_db(path.clone()).await.unwrap();
+        let (state, _temp) = testing::state().await;
+        let pool = &state.db;
         let home = db::list_profiles(&pool).await.unwrap().remove(0);
 
         let message = deletable(&pool, &home.id).await.unwrap_err().message;
@@ -318,7 +406,6 @@ mod tests {
             assert!(deletable(&pool, id).await.is_err(), "{id}");
         }
         pool.close().await;
-        std::fs::remove_file(path).ok();
     }
 
     #[test]
@@ -427,7 +514,7 @@ mod tests {
 
     #[test]
     fn a_saved_config_reads_back_and_only_its_owner_can_read_it() {
-        let dir = temp_dir();
+        let dir = Temp::new();
         let text = "{\n  \"mcpServers\": {\"echo\": {\"command\": \"node\"}}\n}\n";
         let file = dir.join("claude-lite-mcp.json");
 
@@ -446,12 +533,11 @@ mod tests {
             write_mcp_config(&dir, text).unwrap();
             assert_eq!(mode(), 0o600);
         }
-        std::fs::remove_dir_all(dir).ok();
     }
 
     #[test]
     fn a_refused_save_leaves_the_last_good_config() {
-        let dir = temp_dir();
+        let dir = Temp::new();
         let good = r#"{"mcpServers":{}}"#;
         write_mcp_config(&dir, good).unwrap();
 
@@ -463,7 +549,6 @@ mod tests {
         assert_eq!(read_mcp_config(&dir).unwrap(), good);
         assert!(!dir.join("claude-lite-mcp.json.tmp").exists());
         assert!(run_file.exists());
-        std::fs::remove_dir_all(dir).ok();
     }
 
     // What a turn runs from is rebuilt from the new config, not removed: a turn that is starting
@@ -473,8 +558,7 @@ mod tests {
     #[test]
     fn a_save_rebuilds_the_run_file_from_the_new_config() {
         use std::os::unix::fs::PermissionsExt;
-        let dir = temp_dir();
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = Temp::new();
         let run_file = dir.join("claude-lite-mcp.run.json");
         let old = format!(r#"{{"mcpServers":{{"old":{{"command":"node","env":{{"K":"{SECRET}"}}}}}}}}"#);
         std::fs::write(&run_file, old).unwrap();
@@ -496,36 +580,31 @@ mod tests {
         assert!(cwd.is_dir());
         assert_eq!(std::fs::metadata(&run_file).unwrap().permissions().mode() & 0o777, 0o600);
         assert!(!dir.join("claude-lite-mcp.run.json.tmp").exists());
-        std::fs::remove_dir_all(dir).ok();
     }
 
     #[test]
     fn a_config_saved_with_a_byte_order_mark_opens_without_it() {
-        let dir = temp_dir();
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = Temp::new();
         let text = r#"{"mcpServers":{"echo":{"command":"node"}}}"#;
         std::fs::write(dir.join("claude-lite-mcp.json"), format!("\u{feff}{text}")).unwrap();
 
         assert_eq!(read_mcp_config(&dir).unwrap(), text);
-        std::fs::remove_dir_all(dir).ok();
     }
 
     // A turn refuses such a file, so the editor has to open it: a Save writes it back as UTF-8.
     #[test]
     fn a_config_that_is_not_utf8_opens_with_the_bad_bytes_replaced() {
-        let dir = temp_dir();
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = Temp::new();
         std::fs::write(dir.join("claude-lite-mcp.json"), b"{\"mcpServers\":{}}\xff").unwrap();
 
         let text = read_mcp_config(&dir).unwrap();
 
         assert_eq!(text, "{\"mcpServers\":{}}\u{fffd}");
-        std::fs::remove_dir_all(dir).ok();
     }
 
     #[test]
     fn a_profile_without_a_config_opens_with_an_empty_valid_one() {
-        let text = read_mcp_config(&temp_dir()).unwrap();
+        let text = read_mcp_config(&Temp::new()).unwrap();
 
         assert_eq!(text, "{\n  \"mcpServers\": {}\n}");
         validate_mcp_config(&text).unwrap();
@@ -534,8 +613,7 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn saving_never_writes_through_a_symlink() {
-        let dir = temp_dir();
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = Temp::new();
         for link in ["claude-lite-mcp.json", "claude-lite-mcp.json.tmp"] {
             let other = dir.join(format!("{link}.other"));
             std::fs::write(&other, "untouched").unwrap();
@@ -550,6 +628,5 @@ mod tests {
             let other = std::fs::read_to_string(dir.join(format!("{link}.other"))).unwrap();
             assert_eq!(other, "untouched", "{link}");
         }
-        std::fs::remove_dir_all(dir).ok();
     }
 }

@@ -17,6 +17,21 @@ pub struct AppState {
     /// being the one that remains, and while a window opens, so none opens on a profile that is
     /// being deleted.
     pub deleting: tokio::sync::Mutex<()>,
+    /// The profile id of every CLI run a window has going: a turn, a title, a login. A delete
+    /// waits for its profile's to end before it removes the config dir they work in.
+    pub running: Mutex<Vec<String>>,
+}
+
+/// Counts as a CLI run of its profile until dropped.
+pub struct Running<'a>(&'a AppState, String);
+
+impl Drop for Running<'_> {
+    fn drop(&mut self) {
+        let mut running = self.0.running.lock().unwrap();
+        if let Some(i) = running.iter().position(|id| *id == self.1) {
+            running.swap_remove(i);
+        }
+    }
 }
 
 /// Where an API key profile's key lives in the OS keychain.
@@ -26,6 +41,25 @@ pub fn api_key_entry(profile_id: &str) -> Result<keyring::Entry> {
 }
 
 impl AppState {
+    pub fn new(db: SqlitePool, profiles_dir: PathBuf) -> Self {
+        AppState {
+            db,
+            profiles_dir,
+            answers: Default::default(),
+            deleting: Default::default(),
+            running: Default::default(),
+        }
+    }
+
+    pub fn run_as(&self, profile_id: &str) -> Running<'_> {
+        self.running.lock().unwrap().push(profile_id.to_string());
+        Running(self, profile_id.to_string())
+    }
+
+    pub fn is_running(&self, profile_id: &str) -> bool {
+        self.running.lock().unwrap().iter().any(|id| id == profile_id)
+    }
+
     /// The app data dir: the database and every profile's config dir.
     pub fn data_dir(&self) -> &Path {
         self.profiles_dir.parent().expect("profiles_dir is <app data dir>/profiles")
@@ -62,6 +96,21 @@ impl AppState {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn a_profile_is_running_until_the_last_of_its_runs_has_ended() {
+        let (state, _temp) = crate::testing::state().await;
+        let (turn, title) = (state.run_as("work"), state.run_as("work"));
+        let other = state.run_as("home");
+
+        drop(turn);
+        assert!(state.is_running("work"));
+        drop(title);
+        assert!(!state.is_running("work"));
+        assert!(state.is_running("home"));
+        drop(other);
+        assert!(state.running.lock().unwrap().is_empty());
+    }
 
     /// Writes to the real OS keychain: `cargo test -- --ignored`.
     #[test]

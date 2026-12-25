@@ -5,20 +5,19 @@ import type { AuthKind, AuthStatus, Chat, Effort, Message, MessageImage, Message
 
 // Profiles
 export const listProfiles = () => invoke<Profile[]>('list_profiles');
-export const activeProfile = () => invoke<string>('active_profile');
+// The profile of this window. The commands below act on it: none takes a profile id.
+export const windowProfile = () => invoke<string>('window_profile');
 export const createProfile = (name: string, authKind: AuthKind, apiKey?: string) =>
   invoke<Profile>('create_profile', { name, authKind, apiKey: apiKey || null });
 // Opens the profile's window, or focuses the one it already has.
 export const openProfile = (profileId: string) => invoke('open_profile', { profileId });
-export const setProfileApiKey = (profileId: string, apiKey: string) =>
-  invoke('set_profile_api_key', { profileId, apiKey });
-export const deleteProfile = (profileId: string) => invoke('delete_profile', { profileId });
-export const profileStatus = (profileId: string) => invoke<AuthStatus>('profile_status', { profileId });
-export const loginProfile = (profileId: string) => invoke<AuthStatus>('login_profile', { profileId });
+export const setProfileApiKey = (apiKey: string) => invoke('set_profile_api_key', { apiKey });
+export const deleteProfile = () => invoke('delete_profile');
+export const profileStatus = () => invoke<AuthStatus>('profile_status');
+export const loginProfile = () => invoke<AuthStatus>('login_profile');
 // The profile's MCP servers as `{"mcpServers": {...}}` JSON text.
-export const getMcpConfig = (profileId: string) => invoke<string>('get_mcp_config', { profileId });
-export const saveMcpConfig = (profileId: string, config: string) =>
-  invoke('save_mcp_config', { profileId, config });
+export const getMcpConfig = () => invoke<string>('get_mcp_config');
+export const saveMcpConfig = (config: string) => invoke('save_mcp_config', { config });
 
 // Projects
 export const listProjects = () => invoke<Project[]>('list_projects');

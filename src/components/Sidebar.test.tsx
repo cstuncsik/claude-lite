@@ -7,7 +7,7 @@ vi.mock('../lib/tauri', () => ({
   listProjects: vi.fn(),
   listChats: vi.fn(),
   listProfiles: vi.fn(),
-  activeProfile: vi.fn(),
+  windowProfile: vi.fn(),
   profileStatus: vi.fn(),
   pickProjectFolder: vi.fn(),
 }));
@@ -26,7 +26,7 @@ beforeEach(() => {
   vi.mocked(api.listProjects).mockResolvedValue([project]);
   vi.mocked(api.listChats).mockResolvedValue([]);
   vi.mocked(api.listProfiles).mockResolvedValue([]);
-  vi.mocked(api.activeProfile).mockResolvedValue('home');
+  vi.mocked(api.windowProfile).mockResolvedValue('home');
   vi.mocked(api.profileStatus).mockResolvedValue({ loggedIn: true });
 });
 

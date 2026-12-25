@@ -197,6 +197,7 @@ pub fn second_launch<R: Runtime>(app: &AppHandle<R>, args: Vec<String>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::testing::Temp;
 
     #[test]
     fn a_window_loads_only_the_apps_own_pages() {
@@ -259,39 +260,37 @@ mod tests {
     }
 
     /// Default and Work, with Default used last although Work is the newer one.
-    async fn default_and_work() -> (SqlitePool, std::path::PathBuf, Profile, Profile) {
-        let (pool, path) = temp_pool().await;
+    async fn default_and_work() -> (SqlitePool, Temp, Profile, Profile) {
+        let (pool, temp) = temp_pool().await;
         let default = db::list_profiles(&pool).await.unwrap().remove(0);
         let work = db::create_profile(&pool, "Work", "api_key").await.unwrap();
         db::touch_profile(&pool, &default.id).await.unwrap();
-        (pool, path, default, work)
+        (pool, temp, default, work)
     }
 
     #[tokio::test]
     async fn without_the_flag_the_last_used_profile_opens() {
-        let (pool, path, default, _) = default_and_work().await;
+        let (pool, _temp, default, _) = default_and_work().await;
 
         assert_eq!(launch_profile(&pool, &args(&["app"])).await.unwrap().id, default.id);
 
         pool.close().await;
-        std::fs::remove_file(path).ok();
     }
 
     #[tokio::test]
     async fn the_profile_flag_opens_the_profile_with_that_name() {
-        let (pool, path, _, work) = default_and_work().await;
+        let (pool, _temp, _, work) = default_and_work().await;
 
         for flag in [args(&["app", "--profile", "Work"]), args(&["app", "--profile=Work"])] {
             assert_eq!(launch_profile(&pool, &flag).await.unwrap().id, work.id);
         }
 
         pool.close().await;
-        std::fs::remove_file(path).ok();
     }
 
     #[tokio::test]
     async fn an_unknown_profile_name_is_an_error() {
-        let (pool, path, _, _) = default_and_work().await;
+        let (pool, _temp, _, _) = default_and_work().await;
 
         let unknown = args(&["app", "--profile", "Nope"]);
         assert_eq!(launch_profile(&pool, &unknown).await.unwrap_err().message, r#"No profile named "Nope""#);
@@ -303,17 +302,16 @@ mod tests {
         assert_eq!(message, "--profile needs a profile name");
 
         pool.close().await;
-        std::fs::remove_file(path).ok();
     }
 
-    async fn temp_pool() -> (SqlitePool, std::path::PathBuf) {
-        let path = std::env::temp_dir().join(format!("claude-lite-test-{}.db", uuid::Uuid::new_v4()));
-        (db::init_db(path.clone()).await.unwrap(), path)
+    async fn temp_pool() -> (SqlitePool, Temp) {
+        let temp = Temp::new();
+        (db::init_db(temp.join("claude.db")).await.unwrap(), temp)
     }
 
     #[tokio::test]
     async fn two_windows_with_two_profiles_each_resolve_their_own() {
-        let (pool, path) = temp_pool().await;
+        let (pool, _temp) = temp_pool().await;
         let app = tauri::test::mock_app();
         let home = db::list_profiles(&pool).await.unwrap().remove(0);
         let work = db::create_profile(&pool, "Work", "api_key").await.unwrap();
@@ -326,12 +324,11 @@ mod tests {
         assert_eq!(app.webview_windows().len(), 2);
 
         pool.close().await;
-        std::fs::remove_file(path).ok();
     }
 
     #[tokio::test]
     async fn opening_or_focusing_a_window_makes_its_profile_the_one_a_plain_launch_opens() {
-        let (pool, path, default, work) = default_and_work().await;
+        let (pool, _temp, default, work) = default_and_work().await;
         let app = tauri::test::mock_app();
         let plain = args(&["app"]);
 
@@ -342,22 +339,16 @@ mod tests {
         }
 
         pool.close().await;
-        std::fs::remove_file(path).ok();
     }
 
     #[tokio::test]
     async fn a_launch_waits_for_the_delete_lock_and_needs_a_started_app() {
-        let (pool, path, default, _) = default_and_work().await;
+        let (pool, temp, default, _) = default_and_work().await;
         let app = tauri::test::mock_app();
         let message = open_for_args(app.handle(), &args(&["app"])).await.unwrap_err().message;
         assert_eq!(message, "claude-lite is still starting, try again");
 
-        app.manage(AppState {
-            db: pool.clone(),
-            profiles_dir: path.with_extension("profiles"),
-            answers: Default::default(),
-            deleting: Default::default(),
-        });
+        app.manage(AppState::new(pool.clone(), temp.join("profiles")));
         let state = app.state::<AppState>();
         let deleting = state.deleting.lock().await;
         let plain = args(&["app"]);
@@ -371,19 +362,13 @@ mod tests {
         assert!(app.get_webview_window(&label(&default.id)).is_some());
 
         pool.close().await;
-        std::fs::remove_file(path).ok();
     }
 
     #[tokio::test]
     async fn a_second_launch_opens_its_window_while_the_listener_keeps_its_thread() {
-        let (pool, path, _, work) = default_and_work().await;
+        let (pool, temp, _, work) = default_and_work().await;
         let app = tauri::test::mock_app();
-        app.manage(AppState {
-            db: pool.clone(),
-            profiles_dir: path.with_extension("profiles"),
-            answers: Default::default(),
-            deleting: Default::default(),
-        });
+        app.manage(AppState::new(pool.clone(), temp.join("profiles")));
         let handle = app.handle().clone();
         let (opened, wait) = std::sync::mpsc::channel();
         // As the plugin's listener does: called from a runtime worker that it never gives back.
@@ -401,7 +386,6 @@ mod tests {
         assert_eq!(windows, 1, "the window did not open while the listener held its thread");
         assert!(app.get_webview_window(&label(&work.id)).is_some(), "not the profile it named");
         pool.close().await;
-        std::fs::remove_file(path).ok();
     }
 
     #[test]
@@ -414,31 +398,30 @@ mod tests {
     }
 
     /// A mock app and three profiles: the one to close, a bystander and the takeover.
-    async fn three_profiles() -> (tauri::App<tauri::test::MockRuntime>, SqlitePool, std::path::PathBuf, [Profile; 3]) {
-        let (pool, path) = temp_pool().await;
+    async fn three_profiles() -> (tauri::App<tauri::test::MockRuntime>, SqlitePool, Temp, [Profile; 3]) {
+        let (pool, temp) = temp_pool().await;
         let a = db::list_profiles(&pool).await.unwrap().remove(0);
         let b = db::create_profile(&pool, "B", "subscription").await.unwrap();
         let c = db::create_profile(&pool, "C", "subscription").await.unwrap();
-        (tauri::test::mock_app(), pool, path, [a, b, c])
+        (tauri::test::mock_app(), pool, temp, [a, b, c])
     }
 
     // The mock runtime keeps a destroyed window in `webview_windows()`, so the destroy itself
     // and the open-before-destroy order are only seen in the running app.
     #[tokio::test]
     async fn closing_the_only_window_opens_the_takeover_profile() {
-        let (app, pool, path, [a, _, c]) = three_profiles().await;
+        let (app, pool, _temp, [a, _, c]) = three_profiles().await;
         open(app.handle(), &pool, &a).await.unwrap();
 
         close(app.handle(), &pool, &a.id, &c).await.unwrap();
 
         assert!(app.get_webview_window(&label(&c.id)).is_some());
         pool.close().await;
-        std::fs::remove_file(path).ok();
     }
 
     #[tokio::test]
     async fn closing_one_of_two_windows_opens_no_other() {
-        let (app, pool, path, [a, b, c]) = three_profiles().await;
+        let (app, pool, _temp, [a, b, c]) = three_profiles().await;
         open(app.handle(), &pool, &a).await.unwrap();
         open(app.handle(), &pool, &b).await.unwrap();
 
@@ -446,23 +429,21 @@ mod tests {
 
         assert!(app.get_webview_window(&label(&c.id)).is_none());
         pool.close().await;
-        std::fs::remove_file(path).ok();
     }
 
     #[tokio::test]
     async fn closing_a_profile_without_a_window_opens_nothing() {
-        let (app, pool, path, [a, _, c]) = three_profiles().await;
+        let (app, pool, _temp, [a, _, c]) = three_profiles().await;
 
         close(app.handle(), &pool, &a.id, &c).await.unwrap();
 
         assert!(app.webview_windows().is_empty());
         pool.close().await;
-        std::fs::remove_file(path).ok();
     }
 
     #[tokio::test]
     async fn opening_an_open_profile_gives_its_existing_window() {
-        let (pool, path) = temp_pool().await;
+        let (pool, _temp) = temp_pool().await;
         let app = tauri::test::mock_app();
         let home = db::list_profiles(&pool).await.unwrap().remove(0);
 
@@ -472,6 +453,5 @@ mod tests {
         assert_eq!(app.webview_windows().len(), 1);
 
         pool.close().await;
-        std::fs::remove_file(path).ok();
     }
 }
