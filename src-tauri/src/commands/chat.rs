@@ -74,8 +74,17 @@ pub async fn delete_chat(
     state: State<'_, AppState>,
     chat_id: String,
 ) -> Result<()> {
-    own_chat(&state, window.label(), &chat_id).await?;
-    db::delete_chat(&state.db, &chat_id).await?;
+    delete_own_chat(&state, window.label(), &chat_id).await
+}
+
+/// Deletes the window's own chat. One that is already gone is deleted too: that is a second
+/// click on the button, or a list that is behind, and the list drops its row on success.
+async fn delete_own_chat(state: &AppState, window_label: &str, chat_id: &str) -> Result<()> {
+    match own_chat(state, window_label, chat_id).await {
+        Err(e) if e.message == db::CHAT_DELETED => return Ok(()),
+        owned => owned?,
+    };
+    db::delete_chat(&state.db, chat_id).await?;
     Ok(())
 }
 
@@ -120,8 +129,9 @@ fn stored_blocks(blocks: &[engine::Block]) -> Result<Option<String>> {
 /// The chat's profile. Refuses a chat of another profile than the window's: the id comes from
 /// the page, and a chat is read, changed and run only from its own profile's window.
 async fn own_chat(state: &AppState, window_label: &str, chat_id: &str) -> Result<String> {
+    let own = windows::profile_of(window_label)?;
     let profile_id = db::chat_profile_id(&state.db, chat_id).await?;
-    if windows::profile_of(window_label)? != profile_id {
+    if own != profile_id {
         return Err(AppError {
             message: "This chat belongs to another profile".to_string(),
         });
@@ -460,6 +470,29 @@ mod tests {
         let message = own_chat(&state, "main", &chat_h).await.unwrap_err().message;
         assert_eq!(message, "This window does not belong to a profile");
         assert!(own_chat(&state, &home_window, "nope").await.is_err());
+    }
+
+    #[tokio::test]
+    async fn a_chat_that_is_already_gone_is_deleted() {
+        let (state, _temp) = crate::testing::state().await;
+        let home = db::list_profiles(&state.db).await.unwrap().remove(0).id;
+        let work = db::create_profile(&state.db, "Work", "subscription").await.unwrap().id;
+        let chat = db::create_chat(&state.db, &work, None).await.unwrap().id;
+        let (home_window, work_window) = (windows::label(&home), windows::label(&work));
+
+        // Not from another profile's window, nor from one without a profile.
+        let message = delete_own_chat(&state, &home_window, &chat).await.unwrap_err().message;
+        assert_eq!(message, "This chat belongs to another profile");
+        assert!(delete_own_chat(&state, "main", &chat).await.is_err());
+        assert_eq!(db::list_chats(&state.db, &work, None).await.unwrap().len(), 1);
+
+        delete_own_chat(&state, &work_window, &chat).await.unwrap();
+        assert!(db::list_chats(&state.db, &work, None).await.unwrap().is_empty());
+        // A second click on the button, or a list that is behind.
+        delete_own_chat(&state, &work_window, &chat).await.unwrap();
+        // Still not from a window without a profile.
+        let message = delete_own_chat(&state, "main", &chat).await.unwrap_err().message;
+        assert_eq!(message, "This window does not belong to a profile");
     }
 
     #[test]

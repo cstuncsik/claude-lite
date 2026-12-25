@@ -186,7 +186,7 @@ pub async fn list_projects(pool: &SqlitePool, profile_id: &str) -> Result<Vec<Pr
 }
 
 /// What a command on a project that is gone says, in place of the database's own error.
-const PROJECT_DELETED: &str = "This project was deleted";
+pub const PROJECT_DELETED: &str = "This project was deleted";
 
 pub async fn get_project(pool: &SqlitePool, project_id: &str) -> Result<Project> {
     sqlx::query_as::<_, Project>(
@@ -311,7 +311,7 @@ pub async fn list_chats(
 }
 
 /// What a command on a chat that is gone says, in place of the database's own error.
-const CHAT_DELETED: &str = "This chat was deleted";
+pub const CHAT_DELETED: &str = "This chat was deleted";
 
 pub async fn get_chat(pool: &SqlitePool, chat_id: &str) -> Result<Chat> {
     sqlx::query_as::<_, Chat>(
