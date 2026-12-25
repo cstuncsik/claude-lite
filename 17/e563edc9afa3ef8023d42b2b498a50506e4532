@@ -1,0 +1,51 @@
+src/components/ProfilePanel.test.tsx
+  s_65f4917ba37bd6::t_8a8601d4c7163f 1-272
+src/components/ProfilePanel.tsx
+  s_65f4917ba37bd6::t_8a8601d4c7163f 2-214,220-266,281-295
+  s_65f4917ba37bd6::t_918800d718a6d4 218-219,277-278
+  s_65f4917ba37bd6::t_da5f0734dc7c3e 1,215-217,267-276,279-280
+src-tauri/src/commands/chat.rs
+  s_65f4917ba37bd6::t_143b891eb9e1c9 49-54,61,66,72-77,83-88,120-122,129,140,157,175-177,199,272-273,279,292,297,320-322,411-412,420-424,428,431,433
+src-tauri/src/commands/profiles.rs
+  s_65f4917ba37bd6::t_e054ccf1c7c4fe 11-14,16-36,38,48,66-69,71-77,96,100,117-124,128,131,137-141,144-151,156-158,161,169-170,180-181,186-187,200-201,208-210,312-313,321,325,333-374,393-394,517,540,561,587,597,607,616
+src-tauri/src/commands/projects.rs
+  s_65f4917ba37bd6::t_51f8093d0ca866 31-40,63-68,75,79,87,92,101-106,117,121,138-153,156
+src-tauri/src/db/mod.rs
+  s_65f4917ba37bd6::t_edfbb3daa3d4d7 199-208,406,410-411,459-460,495-496
+src-tauri/src/lib.rs
+  s_65f4917ba37bd6::t_8d37082b2c5be0 6-7,33,44
+src-tauri/src/state.rs
+  s_65f4917ba37bd6::t_c640cf1aae73e3 20-34,44-62,100-114
+src-tauri/src/windows.rs
+  s_65f4917ba37bd6::t_7935e72edfa716 200,263-264,268,273,282,293,307-309,314,331,346,351,369,371,401-402,406,413,424,436,446
+src/components/Sidebar.test.tsx
+  s_65f4917ba37bd6::t_4b83acc9c992d7 10,29
+src/components/Sidebar.tsx
+  s_65f4917ba37bd6::t_c6434f19be4395 5,106
+src/lib/tauri.test.ts
+  s_65f4917ba37bd6::t_293931de5f1799 65-67,70-72
+src/lib/tauri.ts
+  s_65f4917ba37bd6::t_8cae054169a57f 8-9,14-17,19-20
+src/store/profiles.test.ts
+  s_65f4917ba37bd6::t_4d91a4bfbceb5b 6,43,50,95,171,173,181,183,212,226
+src/store/profiles.ts
+  s_65f4917ba37bd6::t_d55c1f3e5f956a 20-21,54,87,89,94,99,104,110,118
+src-tauri/src/testing.rs
+  s_65f4917ba37bd6::t_624193c23fa08d 1-38
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "17e563edc9afa3ef8023d42b2b498a50506e4532",
+  "prompts": {},
+  "sessions": {
+    "s_65f4917ba37bd6": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "10ba74b2-8430-4b2d-925b-fda3aaf9d118",
+        "model": "claude-fable-5-2"
+      },
+      "human_author": "Csaba Tuncsik <csaba.tuncsik@gmail.com>"
+    }
+  }
+}
