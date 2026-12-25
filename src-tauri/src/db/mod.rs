@@ -318,14 +318,16 @@ pub async fn get_chat(pool: &SqlitePool, chat_id: &str) -> Result<Chat> {
     Ok(chat)
 }
 
+/// What a command on a chat that is gone says, in place of the database's own error.
+const CHAT_DELETED: &str = "This chat was deleted";
+
 /// The profile a chat belongs to: its CLI session lives in that profile's config dir.
 pub async fn chat_profile_id(pool: &SqlitePool, chat_id: &str) -> Result<String> {
-    let id = sqlx::query_scalar("SELECT profile_id FROM chats WHERE id = ?")
+    sqlx::query_scalar("SELECT profile_id FROM chats WHERE id = ?")
         .bind(chat_id)
-        .fetch_one(pool)
-        .await?;
-
-    Ok(id)
+        .fetch_optional(pool)
+        .await?
+        .context(CHAT_DELETED)
 }
 
 pub async fn update_chat_title(pool: &SqlitePool, chat_id: &str, title: String) -> Result<()> {
@@ -377,7 +379,13 @@ pub async fn create_message(pool: &SqlitePool, message: Message) -> Result<()> {
     .bind(&message.blocks)
     .bind(&message.created_at)
     .execute(pool)
-    .await?;
+    .await
+    // The only foreign key of a message is its chat: gone, when a turn ends after its chat
+    // was deleted, alone or with its project.
+    .map_err(|e| match e.as_database_error() {
+        Some(db) if db.is_foreign_key_violation() => anyhow::anyhow!(CHAT_DELETED),
+        _ => e.into(),
+    })?;
 
     // Update chat's updated_at timestamp
     sqlx::query("UPDATE chats SET updated_at = ? WHERE id = ?")
@@ -524,6 +532,29 @@ mod tests {
         assert_eq!(messages[0].content, "hi");
         create_message(&pool, Message::new_assistant("old".to_string(), "hey".to_string())).await.unwrap();
         assert_eq!(list_messages(&pool, "old").await.unwrap().len(), 2);
+        pool.close().await;
+    }
+
+    #[tokio::test]
+    async fn a_deleted_chat_is_named_as_such_not_as_a_database_error() {
+        let temp = Temp::new();
+        let pool = init_db(temp.join("claude.db")).await.unwrap();
+        let profile = list_profiles(&pool).await.unwrap().remove(0).id;
+        let project = create_project(&pool, &profile, "P".to_string()).await.unwrap();
+        let chat = create_chat(&pool, &profile, Some(project.id.clone())).await.unwrap().id;
+        // As a turn does that ends after its chat went with its project.
+        delete_project(&pool, &project.id).await.unwrap();
+
+        let saved = create_message(&pool, Message::new_assistant(chat.clone(), "late".to_string())).await;
+        assert_eq!(saved.unwrap_err().to_string(), CHAT_DELETED);
+        assert_eq!(chat_profile_id(&pool, &chat).await.unwrap_err().to_string(), CHAT_DELETED);
+
+        // Any other failed save keeps the database's own words.
+        let kept = create_chat(&pool, &profile, None).await.unwrap().id;
+        let mut twice = Message::new_assistant(kept, "hi".to_string());
+        create_message(&pool, twice.clone()).await.unwrap();
+        twice.content = "again".to_string();
+        assert_ne!(create_message(&pool, twice).await.unwrap_err().to_string(), CHAT_DELETED);
         pool.close().await;
     }
 }
