@@ -16,7 +16,12 @@ function App() {
       onProfilesChanged(useProfilesStore.getState().loadProfiles),
     ];
 
-    return () => listeners.forEach((unlisten) => unlisten.then((fn) => fn()));
+    // Without them this window shows no answer as it streams, and no other window's new profile.
+    Promise.all(listeners).catch((error) =>
+      useProfilesStore.setState({ error: `This window gets no updates: ${error}` }),
+    );
+
+    return () => listeners.forEach((unlisten) => unlisten.then((fn) => fn(), () => {}));
   }, []);
 
   return (

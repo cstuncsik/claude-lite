@@ -25,6 +25,20 @@ describe('App', () => {
     await waitFor(() => expect(useProfilesStore.getState().profiles).toEqual([work]));
   });
 
+  it('says so when a listener could not be registered, and still stops the other one', async () => {
+    const stopProfiles = vi.fn();
+    vi.mocked(api.onStreamChunk).mockRejectedValue('event.listen not allowed');
+    vi.mocked(api.onProfilesChanged).mockResolvedValue(stopProfiles);
+
+    const app = render(<App />);
+
+    await waitFor(() =>
+      expect(useProfilesStore.getState().error).toBe('This window gets no updates: event.listen not allowed'),
+    );
+    app.unmount();
+    await waitFor(() => expect(stopProfiles).toHaveBeenCalledTimes(1));
+  });
+
   it('stops both listeners when it unmounts', async () => {
     const [stopChunks, stopProfiles] = [vi.fn(), vi.fn()];
     vi.mocked(api.onStreamChunk).mockResolvedValue(stopChunks);
