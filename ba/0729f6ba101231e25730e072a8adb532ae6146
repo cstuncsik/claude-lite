@@ -1,0 +1,25 @@
+src-tauri/src/lib.rs
+  s_65f4917ba37bd6::t_4f9ef270b77404 76-82
+  s_65f4917ba37bd6::t_6ea930a4709b2a 74-75
+src-tauri/src/engine.rs
+  s_65f4917ba37bd6::t_012daffb14adf9 203,206-207,209,211-213
+  s_65f4917ba37bd6::t_4bf93de92270d1 717-772
+  s_65f4917ba37bd6::t_6ea930a4709b2a 12,106-156,186,192,582,644
+  s_65f4917ba37bd6::t_36d144ccc9fd7e 92,99-105
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "ba0729f6ba101231e25730e072a8adb532ae6146",
+  "prompts": {},
+  "sessions": {
+    "s_65f4917ba37bd6": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "10ba74b2-8430-4b2d-925b-fda3aaf9d118",
+        "model": "claude-fable-5-2"
+      },
+      "human_author": "Csaba Tuncsik <csaba.tuncsik@gmail.com>"
+    }
+  }
+}
