@@ -130,7 +130,7 @@ static GROUPS: std::sync::Mutex<Vec<u32>> = std::sync::Mutex::new(Vec::new());
 /// started (MCP servers, shell commands), which killing the CLI alone leaves behind.
 // ponytail: unix only; elsewhere kill_on_drop still ends the CLI itself. What the CLI started is
 // listed once, right before the kill: a process whose parent had ended by then survives. And
-// only a quit ends the CLIs with the app, a crash does not.
+// only a quit or one of `end_signal`'s signals ends the CLIs with the app, a crash does not.
 struct Group(Option<u32>);
 
 impl Group {
@@ -205,6 +205,23 @@ fn descendants(pid: i32) -> Vec<i32> {
 /// Ends every CLI that still runs. For when the app exits: nothing is dropped then.
 pub fn kill_all() {
     GROUPS.lock().unwrap().drain(..).for_each(kill_group);
+}
+
+/// Resolves on a signal that would end the app without a quit: a closed terminal, Ctrl-C, a
+/// plain `kill`. The CLIs run in groups of their own, so none of these reaches them.
+#[cfg(unix)]
+pub fn end_signal() -> Result<impl std::future::Future<Output = ()>> {
+    use tokio::signal::unix::{signal, SignalKind};
+    let mut hang_up = signal(SignalKind::hangup())?;
+    let mut interrupt = signal(SignalKind::interrupt())?;
+    let mut terminate = signal(SignalKind::terminate())?;
+    Ok(async move {
+        tokio::select! {
+            _ = hang_up.recv() => {}
+            _ = interrupt.recv() => {}
+            _ = terminate.recv() => {}
+        }
+    })
 }
 
 fn start_error(e: std::io::Error) -> AppError {
@@ -833,6 +850,17 @@ mod tests {
         assert!(!GROUPS.lock().unwrap().contains(&child.id().unwrap_or_default()));
         // SAFETY: as in `alive`. The stand-in's process is this test's to end.
         unsafe { kill(started, 9) };
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_hang_up_is_waited_for_and_does_not_end_the_app_at_once() {
+        let signal = end_signal().unwrap();
+
+        // SAFETY: as in `alive`. 1 is SIGHUP on every unix, and it is caught from here on.
+        unsafe { kill(std::process::id() as i32, 1) };
+
+        tokio::time::timeout(Duration::from_secs(5), signal).await.expect("the hang-up was not noticed");
     }
 
     #[cfg(unix)]

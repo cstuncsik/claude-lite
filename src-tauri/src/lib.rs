@@ -26,6 +26,19 @@ pub fn run() {
             println!("App data directory: {:?}", app_dir);
             println!("Database path: {:?}", db_path);
 
+            // A signal ends the app without a quit and does not reach the CLIs. Quit on it, so
+            // the exit below ends them.
+            #[cfg(unix)]
+            {
+                let app_handle = app_handle.clone();
+                tauri::async_runtime::spawn(async move {
+                    if let Ok(signal) = engine::end_signal() {
+                        signal.await;
+                        app_handle.exit(0);
+                    }
+                });
+            }
+
             // Initialize DB and state
             tauri::async_runtime::block_on(async move {
                 let pool = db::init_db(db_path.clone()).await
