@@ -19,6 +19,8 @@ export default function ProfilePanel() {
   const [newKey, setNewKey] = useState('');
   const [apiKey, setApiKeyInput] = useState('');
   const [confirmDelete, setConfirmDelete] = useState(false);
+  // While the delete runs. Not the store's busy flag: a login that runs leaves Cancel alone.
+  const [deleting, setDeleting] = useState(false);
   const deleteToggleRef = useRef<HTMLButtonElement>(null);
   const deleteQuestionId = useId();
   const [picked, setPicked] = useState('');
@@ -55,8 +57,16 @@ export default function ProfilePanel() {
   };
 
   const cancelDelete = () => {
+    // A delete that runs is not taken back by closing its question.
+    if (deleting) return;
     setConfirmDelete(false);
     deleteToggleRef.current?.focus();
+  };
+
+  const handleDelete = async () => {
+    setDeleting(true);
+    await remove();
+    setDeleting(false);
   };
 
   const handleSaveKey = async (e: React.FormEvent) => {
@@ -214,6 +224,7 @@ export default function ProfilePanel() {
               <button
                 ref={deleteToggleRef}
                 onClick={() => (confirmDelete ? cancelDelete() : setConfirmDelete(true))}
+                disabled={deleting}
                 aria-expanded={confirmDelete}
                 className="text-teal-500 hover:text-red-300 cursor-pointer transition-colors"
               >
@@ -273,11 +284,11 @@ export default function ProfilePanel() {
               <span id={deleteQuestionId} className="w-full text-red-300 break-words">
                 Delete "{current.name}" and its chats?
               </span>
-              <button onClick={() => remove()} disabled={isBusy} className={smallButton}>
+              <button onClick={handleDelete} disabled={isBusy} className={smallButton}>
                 Delete
               </button>
               {/* The focus starts on the answer that changes nothing. */}
-              <button autoFocus onClick={cancelDelete} className={smallButton}>
+              <button autoFocus onClick={cancelDelete} disabled={deleting} className={smallButton}>
                 Cancel
               </button>
             </div>

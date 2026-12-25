@@ -151,6 +151,44 @@ describe('ProfilePanel windows', () => {
     expect(screen.getByLabelText('API key')).toHaveValue('');
   });
 
+  it('a new profile is created with the key typed for it, not with this profile\'s', async () => {
+    vi.mocked(api.createProfile).mockResolvedValue({ ...work, id: 'new', name: 'New' });
+    vi.mocked(api.openProfile).mockResolvedValue(undefined);
+    render(<ProfilePanel />);
+
+    await userEvent.type(await screen.findByLabelText('Replace API key'), 'sk-mine');
+    await userEvent.click(screen.getByRole('button', { name: 'New profile' }));
+    await userEvent.type(screen.getByRole('textbox', { name: 'Profile name' }), 'New');
+    await userEvent.selectOptions(screen.getByRole('combobox', { name: 'Sign-in method' }), 'api_key');
+    await userEvent.type(screen.getByLabelText('API key'), 'sk-new');
+    await userEvent.click(screen.getByRole('button', { name: 'Create profile' }));
+
+    expect(api.createProfile).toHaveBeenCalledWith('New', 'api_key', 'sk-new');
+  });
+
+  it('a delete that runs cannot be taken back: Cancel, Escape and the toggle wait for it', async () => {
+    let fail!: (reason: string) => void;
+    vi.mocked(api.deleteProfile).mockReturnValue(new Promise((_, reject) => (fail = reject)));
+    render(<ProfilePanel />);
+    const toggle = await screen.findByRole('button', { name: 'Delete profile' });
+    await userEvent.click(toggle);
+    const question = screen.getByRole('group');
+    const cancel = within(question).getByRole('button', { name: 'Cancel' });
+
+    await userEvent.click(within(question).getByRole('button', { name: 'Delete' }));
+
+    expect(cancel).toBeDisabled();
+    expect(toggle).toBeDisabled();
+    fireEvent.keyDown(question, { key: 'Escape' });
+    expect(question).toBeInTheDocument();
+
+    // It failed, so there is something to cancel again.
+    await act(async () => fail('Database error'));
+    expect(cancel).toBeEnabled();
+    await userEvent.click(cancel);
+    expect(screen.queryByRole('group')).not.toBeInTheDocument();
+  });
+
   it('Delete removes this window\'s profile, whatever the dropdown shows', async () => {
     render(<ProfilePanel />);
 
